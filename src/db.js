@@ -534,6 +534,18 @@ CREATE TABLE IF NOT EXISTS rents (
   PRIMARY KEY (customer_id, from_month)
 );
 
+-- A paper attached to an expense (version 38: the landlord's voucher, « bon de sortie », with a rent
+-- payment): a JPEG reduced on the phone, kept in the base so the backups carry it.
+CREATE TABLE IF NOT EXISTS expense_files (
+  expense_id INTEGER PRIMARY KEY REFERENCES expenses(id),
+  mime       TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  user_id    INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS expense_files_gone AFTER DELETE ON expenses
+BEGIN DELETE FROM expense_files WHERE expense_id = old.id; END;
+
 -- Sign-in with Google (version 37): one row per account linked to a user.
 CREATE TABLE IF NOT EXISTS user_identities (
   provider   TEXT NOT NULL,

@@ -2961,7 +2961,27 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   assert.match(text, /Fiche de paiement du loyer/);
   assert.match(text, /Reste \\340 payer par la station/);
   assert.match(text, /150,00 \$/);
-  const blank = await admin('GET', '/api/rent/template.pdf');
-  assert.strictEqual(blank.type, 'application/pdf');
-  assert.match(blank.data.toString('latin1'), /Signatures/);
+
+  // Paying the rent needs the voucher; it is kept with the expense and annexed to the month's sheet.
+  const jpeg = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+  assert.strictEqual((await admin('POST', `/api/customers/${bailleur.id}/rent/payments`, { amount: 150, source: 'caisse' })).data.code, 'voucher_required');
+  assert.strictEqual((await admin('POST', `/api/customers/${bailleur.id}/rent/payments`, { amount: 150, source: 'caisse', voucher: Buffer.from('pas une image').toString('base64') })).status, 400);
+  const paid = await admin('POST', `/api/customers/${bailleur.id}/rent/payments`, { amount: 150, source: 'caisse', voucher: jpeg });
+  assert.strictEqual(paid.status, 201, JSON.stringify(paid.data));
+  assert.strictEqual(paid.data.sheet.net, 0);
+  assert.strictEqual(paid.data.sheet.cash.find((e) => e.id === paid.data.id).voucher, 1);
+  const image = await admin('GET', `/api/expenses/${paid.data.id}/voucher`);
+  assert.strictEqual(image.type, 'image/jpeg');
+  assert.strictEqual(image.data.toString('base64'), jpeg);
+  // A voucher attached afterwards to an earlier rent expense; never to another kind of expense.
+  const earlier = paid.data.sheet.cash.find((e) => !e.voucher);
+  assert.strictEqual((await admin('PUT', `/api/expenses/${earlier.id}/voucher`, { voucher: jpeg })).status, 200);
+  const other = (await admin('POST', '/api/expenses', { category: 'Électricité', amount: 10, description: 'SNEL', method: 'espèces' })).data;
+  assert.strictEqual((await admin('PUT', `/api/expenses/${other.id}/voucher`, { voucher: jpeg })).status, 400);
+  const annexed = (await admin('GET', `/api/customers/${bailleur.id}/rent.pdf?month=${month}`)).data.toString('latin1');
+  assert.strictEqual((annexed.match(/\/Subtype \/Image/g) || []).length, 2);
+  assert.match(annexed, /Bon de sortie/);
+  // The expense removed, its voucher goes with it.
+  assert.strictEqual((await admin('DELETE', `/api/expenses/${paid.data.id}`)).status, 204);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM expense_files WHERE expense_id = ?').get(paid.data.id).n, 0);
 });

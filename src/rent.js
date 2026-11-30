@@ -27,8 +27,9 @@ function monthLines(db, customerId, month) {
     .all(customerId, month);
   const cash = db
     .prepare(
-      `SELECT id, expense_date, description, beneficiary, method, shift_id, amount FROM expenses
-       WHERE category = ? AND substr(expense_date, 1, 7) = ? ORDER BY expense_date, id`,
+      `SELECT e.id, e.expense_date, e.description, e.beneficiary, e.method, e.shift_id, e.amount,
+         EXISTS (SELECT 1 FROM expense_files f WHERE f.expense_id = e.id) AS voucher
+       FROM expenses e WHERE e.category = ? AND substr(e.expense_date, 1, 7) = ? ORDER BY e.expense_date, e.id`,
     )
     .all(RENT, month);
   return { fuel, cash };
@@ -52,54 +53,46 @@ function rentSheet(db, customerId, month) {
 
 const METHOD = { espèces: 'Espèces', 'mobile money': 'Mobile money' };
 const cashSource = (e) => (e.shift_id ? `Argent du poste n°${e.shift_id}` : METHOD[e.method] || e.method || 'Espèces');
-const BLANK = Array(6).fill(['', '', '', '', '']);
 
-// The month's « Fiche de paiement du loyer », or without a sheet the blank one to fill in by hand.
-function rentPdf({ landlord, sheet, stationName, now }) {
-  const month = sheet ? monthLabel(sheet.month) : null;
+// The month's « Fiche de paiement du loyer »: the rent, the fuel taken, the cash paid, what remains,
+// then each payment's voucher (« bon de sortie ») on a page of its own.
+function rentPdf({ landlord, sheet, vouchers = {}, stationName, now }) {
+  const month = monthLabel(sheet.month);
   const report = new Report({
-    title: sheet ? `Loyer ${month}` : 'Fiche de paiement du loyer',
+    title: `Loyer ${month}`,
     stationName,
     heading: 'Fiche de paiement du loyer',
-    subtitle: sheet ? `${landlord.name}  ·  ${month.charAt(0).toUpperCase()}${month.slice(1)}` : 'Propriétaire : ........................................   Mois : ....................',
+    subtitle: `${landlord.name}  ·  ${month.charAt(0).toUpperCase()}${month.slice(1)}`,
     now,
   });
-  const blank = '..............';
 
   report.section('Loyer');
-  report.line('Loyer du mois', sheet ? fmt.money(sheet.amount) : blank, { bold: true });
-  if (!sheet) report.line('Reste du mois d’avant (ou pris en avance)', blank);
-  else if (sheet.carried > 0.005) report.line('Reste du mois d’avant', fmt.money(sheet.carried));
+  report.line('Loyer du mois', fmt.money(sheet.amount), { bold: true });
+  if (sheet.carried > 0.005) report.line('Reste du mois d’avant', fmt.money(sheet.carried));
   else if (sheet.carried < -0.005) report.line('Carburant pris en avance le mois d’avant', fmt.money(-sheet.carried));
 
   report.section('Carburant pris (prix à la pompe)');
   report.table(
     [{ label: 'Date', width: 1.3 }, { label: 'Carburant', width: 1.2 }, { label: 'Litres', align: 'right', width: 1 }, { label: 'Prix', align: 'right', width: 1 }, { label: 'Montant', align: 'right', width: 1 }],
-    sheet ? sheet.fuel.map((f) => [fmt.dateTime(f.created_at), f.product_name, fmt.liters(f.liters), `${fmt.price(f.unit_price)} $`, fmt.money(f.amount)]) : BLANK,
-    { totals: sheet ? (sheet.fuel.length > 1 ? [['Total', '', '', '', fmt.money(sheet.fuelTotal)]] : []) : [['Total', '', '', '', '']], empty: 'Aucun carburant pris ce mois.' },
+    sheet.fuel.map((f) => [fmt.dateTime(f.created_at), f.product_name, fmt.liters(f.liters), `${fmt.price(f.unit_price)} $`, fmt.money(f.amount)]),
+    { totals: sheet.fuel.length > 1 ? [['Total', '', '', '', fmt.money(sheet.fuelTotal)]] : [], empty: 'Aucun carburant pris ce mois.' },
   );
 
   report.section('Espèces versées');
   report.table(
-    [{ label: 'Date', width: 1.3 }, { label: 'D’où', width: 2.2 }, { label: 'Montant', align: 'right', width: 1 }],
-    sheet ? sheet.cash.map((e) => [fmt.date(e.expense_date), cashSource(e), fmt.money(e.amount)]) : BLANK.slice(0, 3).map(() => ['', '', '']),
-    { totals: sheet ? (sheet.cash.length > 1 ? [['Total', '', fmt.money(sheet.cashTotal)]] : []) : [['Total', '', '']], empty: 'Aucun versement ce mois.' },
+    [{ label: 'Date', width: 1.2 }, { label: 'D’où', width: 2 }, { label: 'Bon de sortie', width: 1.2 }, { label: 'Montant', align: 'right', width: 1 }],
+    sheet.cash.map((e) => [fmt.date(e.expense_date), cashSource(e), e.voucher ? 'En annexe' : '—', fmt.money(e.amount)]),
+    { totals: sheet.cash.length > 1 ? [['Total', '', '', fmt.money(sheet.cashTotal)]] : [], empty: 'Aucun versement ce mois.' },
   );
 
   report.section('Solde');
-  if (!sheet) {
-    report.line('Total payé (carburant + espèces)', blank);
-    report.line('Reste à payer par la station', blank, { bold: true });
-    report.line('Carburant pris en plus du loyer (reporté)', blank);
-  } else {
-    report.line('Total payé (carburant + espèces)', fmt.money(sheet.paid));
-    if (sheet.net < -0.005) report.line('Carburant pris en plus du loyer, reporté', fmt.money(-sheet.net), { bold: true });
-    else report.line('Reste à payer par la station', fmt.money(Math.max(0, sheet.net)), { bold: true, color: sheet.net > 0.005 ? COLORS.BAD : COLORS.INK });
-  }
+  report.line('Total payé (carburant + espèces)', fmt.money(sheet.paid));
+  if (sheet.net < -0.005) report.line('Carburant pris en plus du loyer, reporté', fmt.money(-sheet.net), { bold: true });
+  else report.line('Reste à payer par la station', fmt.money(Math.max(0, sheet.net)), { bold: true, color: sheet.net > 0.005 ? COLORS.BAD : COLORS.INK });
 
-  report.section('Signatures');
-  report.line('Le propriétaire', '..............................');
-  report.line('Pour la station', '..............................');
+  for (const e of sheet.cash) {
+    if (vouchers[e.id]) report.annex(`Bon de sortie · ${fmt.date(e.expense_date)} · ${fmt.money(e.amount)}`, vouchers[e.id]);
+  }
   return report.finish();
 }
 

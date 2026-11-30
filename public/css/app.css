@@ -2106,3 +2106,5 @@ input.switch:checked::before { transform: translateX(22px); background: var(--bg
 .device-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--separator, rgba(127, 127, 127, 0.25)); }
 .device-list li:first-child { border-top: 0; }
 .device-list .btn-row { margin: 0; }
+.voucher-pick .btn { width: 100%; }
+.voucher-thumb { display: block; max-width: 100%; max-height: 220px; object-fit: contain; border: 2px solid var(--separator); }
