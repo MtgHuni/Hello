@@ -39,14 +39,16 @@ function monthLines(db, customerId, month) {
 function rentSheet(db, customerId, month) {
   const rents = rentsOf(db, customerId);
   if (!rents.length || month < rents[0].from_month) return null;
-  let carried = 0;
+  // The fuel taken before the app (their « ancienne dette »): rent paid ahead, from the first month.
+  const before = round(db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM old_debts WHERE customer_id = ?').get(customerId).v);
+  let carried = -before;
   for (let m = rents[0].from_month; ; m = nextMonth(m)) {
     const { fuel, cash } = monthLines(db, customerId, m);
     const fuelTotal = round(fuel.reduce((t, x) => t + x.amount, 0));
     const cashTotal = round(cash.reduce((t, x) => t + x.amount, 0));
     const amount = amountFor(rents, m);
     const net = round(carried + amount - fuelTotal - cashTotal);
-    if (m === month) return { month, amount, carried, fuel, fuelTotal, cash, cashTotal, paid: round(fuelTotal + cashTotal), net };
+    if (m === month) return { month, first: m === rents[0].from_month, before, amount, carried, fuel, fuelTotal, cash, cashTotal, paid: round(fuelTotal + cashTotal), net };
     carried = net;
   }
 }
@@ -69,7 +71,7 @@ function rentPdf({ landlord, sheet, vouchers = {}, stationName, now }) {
   report.section('Loyer');
   report.line('Loyer du mois', fmt.money(sheet.amount), { bold: true });
   if (sheet.carried > 0.005) report.line('Reste du mois d’avant', fmt.money(sheet.carried));
-  else if (sheet.carried < -0.005) report.line('Carburant pris en avance le mois d’avant', fmt.money(-sheet.carried));
+  else if (sheet.carried < -0.005) report.line(sheet.first ? 'Carburant pris avant l’application' : 'Carburant pris en avance le mois d’avant', fmt.money(-sheet.carried));
 
   report.section('Carburant pris (prix à la pompe)');
   report.table(

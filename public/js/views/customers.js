@@ -285,7 +285,8 @@ export async function renderCustomerDetail(page, ctx) {
         [TYPE_LABEL[typeOf(c)], c.type === 'account' && c.payment_day ? `paie avant le ${c.payment_day} du mois` : null, c.phone, c.email, c.plate].filter(Boolean).join(' · '),
         // A customer « Interne » never owes: no payment, no old debt.
         c.internal ? null : edit(button('Règlement', () => paymentDialog(c, reload), { iconName: 'card' })),
-        c.internal ? null : edit(button('Ancienne dette', () => oldDebtDialog(c, reload), { variant: 'secondary', iconName: 'plus' })),
+        // The landlord's fuel taken before the app goes in as an old debt, counted against the rent.
+        c.internal && !acc.landlord ? null : edit(button('Ancienne dette', () => oldDebtDialog(c, reload), { variant: 'secondary', iconName: 'plus' })),
         edit(button('Modifier', () => customerDialog(c, ctx, reload), { variant: 'secondary', iconName: 'edit' })),
         edit(button(c.login ? 'Accès client' : 'Créer un accès', () => loginDialog(c, ctx, reload), { variant: 'secondary', iconName: 'user' })),
         edit(button('Supprimer', () => removeCustomer(c, ctx), { variant: 'secondary', iconName: 'trash' })),
@@ -338,7 +339,7 @@ function rentCard(c) {
       sheet
         ? [
             line(`Loyer de ${monthName(month)}`, fmt.money(sheet.amount)),
-            Math.abs(sheet.carried) > 0.005 ? line(sheet.carried > 0 ? 'Reste du mois d’avant' : 'Pris en avance le mois d’avant', fmt.money(Math.abs(sheet.carried))) : null,
+            Math.abs(sheet.carried) > 0.005 ? line(sheet.carried > 0 ? 'Reste du mois d’avant' : sheet.first ? 'Carburant pris avant l’application' : 'Pris en avance le mois d’avant', fmt.money(Math.abs(sheet.carried))) : null,
             line(`Carburant pris · ${sheet.fuel.length}`, fmt.money(sheet.fuelTotal)),
             line(`Espèces versées · ${sheet.cash.length}`, fmt.money(sheet.cashTotal)),
             sheet.cash.length

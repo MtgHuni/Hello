@@ -2984,4 +2984,14 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   // The expense removed, its voucher goes with it.
   assert.strictEqual((await admin('DELETE', `/api/expenses/${paid.data.id}`)).status, 204);
   assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM expense_files WHERE expense_id = ?').get(paid.data.id).n, 0);
+
+  // The fuel the landlord took before the app: an old debt, counted as rent paid ahead, never owed.
+  assert.strictEqual((await admin('POST', `/api/customers/${bailleur.id}/old-debts`, { amount: 2000, note: 'Carburant de janvier à octobre' })).status, 201);
+  const record = (await admin('GET', `/api/customers/${bailleur.id}`)).data;
+  assert.strictEqual(record.landlord, true);
+  assert.strictEqual(record.balance, 0);
+  assert.ok(record.movements.some((m) => m.type === 'old_debt' && m.debit === 0 && /Carburant pris avant/.test(m.label)));
+  assert.ok(!(await admin('GET', '/api/customers')).data.some((x) => x.id === bailleur.id && x.balance !== 0));
+  r = (await admin('GET', `/api/customers/${bailleur.id}/rent?month=${prev}`)).data.sheet;
+  assert.deepStrictEqual({ first: r.first, before: r.before, carried: r.carried, net: r.net }, { first: true, before: 2000, carried: -2000, net: -1800 });
 });
