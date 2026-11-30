@@ -10,7 +10,7 @@ Standing rules the user gave from 2026-10-05 to 2026-10-08; follow them on every
 
 - Reply in French (the user writes French, often without accents). Short answers, no recap of what they already know.
 - Save tokens (2026-11-01): do not run a new test before the code exists just to watch it fail (no TDD red step, whatever a skill says); write the test, implement, then run the full suite once.
-- Commit when a change is done, but `git push` only when the user writes « push » (or « si oui push » once the condition holds).
+- Commit when a change is done; once the full test suite passes, push at once without waiting (the user's rule since 2026-11-30, replacing « push only when asked »): push the branch, open and merge the pull request into `main`, then fast-forward `claude/web-application-0f5fyd` (the branch Render deploys) to `main`.
 - Show a screenshot of every UI change (local server on a copy of the review database, element screenshots sent to the user).
 - Test credentials only on localhost; the user's e-mail is only the git identity.
 - Never ask for, read or write API keys: the user sets `RESEND_API_KEY`, `ANTHROPIC_API_KEY` and the model variables (`METER_MODEL`, `PHOTO_MODEL`, `ASK_MODEL`…) on Render themselves.
