@@ -1,4 +1,4 @@
-import { flags, edit } from '../ui.js';
+import { flags, edit, adminEdit, canAdmin, shareButton } from '../ui.js';
 import { api } from '../api.js';
 import { h, fmt, receipt, pageHeader, card, cardHeader, table, segmented, kpi, badge, button, formDialog, confirmDialog, toast, field, todayISO, isoDate, setContent, sharePdf, whatsappNumber, noticeDialog, buttonRow, nameChips } from '../ui.js';
 import { icon } from '../icons.js';
@@ -310,11 +310,63 @@ export async function renderCustomerDetail(page, ctx) {
           Object.assign(period, p);
           load();
         },
-        { shareUrl: `/api/customers/${c.id}/statement.pdf`, onOldDebt: flags.readonly ? null : (m) => removeOldDebt(c, m, reload), first: priceCard(acc, reload) },
+        { shareUrl: `/api/customers/${c.id}/statement.pdf`, onOldDebt: flags.readonly ? null : (m) => removeOldDebt(c, m, reload), first: c.internal ? rentCard(c) : priceCard(acc, reload) },
       ),
     );
   };
   await load();
+}
+
+// The station's rent, on the landlord's record (a customer « Interne »): the month's rent, the fuel they
+// took (at the pump price) and the cash paid (expenses « Loyer ») count as paid; the month's sheet as a PDF.
+const MONTHS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const monthName = (m) => `${MONTHS_FR[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+function rentCard(c) {
+  const box = h('section', { class: 'card' });
+  let month = todayISO().slice(0, 7);
+  const draw = ({ rents, sheet }) => {
+    if (!rents.length && !canAdmin()) return box.remove();
+    const pick = h('input', { type: 'month', class: 'input', value: month, min: rents[0]?.from_month, max: todayISO().slice(0, 7), 'aria-label': 'Mois' });
+    pick.addEventListener('change', () => pick.value && ((month = pick.value), load()));
+    const blank = button('Modèle vierge', () => sharePdf('/api/rent/template.pdf', 'fiche-loyer-vierge.pdf'), { variant: 'secondary', iconName: 'share' });
+    const set = adminEdit(button(rents.length ? 'Modifier' : 'Définir le loyer', () => rentDialog(rents), { variant: 'ghost' }));
+    const line = (label, value, cls = '') => h('div', { class: `summary-line ${cls}` }, h('span', {}, label), h('span', { class: 'num' }, value));
+    setContent(
+      box,
+      cardHeader('Loyer', rents.length ? `${fmt.money(rents.at(-1).amount)} par mois` : null, set),
+      rents.length ? h('div', { class: 'row no-print', style: 'margin-bottom:12px' }, pick) : null,
+      sheet
+        ? [
+            line(`Loyer de ${monthName(month)}`, fmt.money(sheet.amount)),
+            Math.abs(sheet.carried) > 0.005 ? line(sheet.carried > 0 ? 'Reste du mois d’avant' : 'Pris en avance le mois d’avant', fmt.money(Math.abs(sheet.carried))) : null,
+            line(`Carburant pris · ${sheet.fuel.length}`, fmt.money(sheet.fuelTotal)),
+            line(`Espèces versées · ${sheet.cash.length}`, fmt.money(sheet.cashTotal)),
+            sheet.net < -0.005
+              ? line('Carburant pris en plus, reporté', fmt.money(-sheet.net), 'total')
+              : line('Reste à payer', fmt.money(Math.max(0, sheet.net)), `total${sheet.net > 0.005 ? ' variance-neg' : ''}`),
+          ]
+        : rents.length ? h('div', { class: 'empty' }, 'Pas de loyer ce mois.') : null,
+      buttonRow([sheet ? shareButton(`/api/customers/${c.id}/rent.pdf?month=${month}`, `loyer-${month}.pdf`) : null, blank]),
+    );
+  };
+  async function rentDialog(rents) {
+    const ok = await formDialog({
+      title: `Loyer — ${c.name}`,
+      grid: false,
+      fields: [
+        { name: 'amount', label: 'Loyer par mois ($)', type: 'number', step: '0.01', min: '0', required: true, value: rents.at(-1)?.amount ?? '' },
+        { name: 'from', label: rents.length ? 'Dès le mois' : 'Depuis le mois', type: 'month', required: true, value: rents.length ? todayISO().slice(0, 7) : month },
+      ],
+      onSubmit: (d) => api.put(`/customers/${c.id}/rent`, { amount: Number(d.amount), from: d.from, month }),
+    });
+    if (ok) {
+      toast('Loyer enregistré');
+      draw(ok);
+    }
+  }
+  const load = () => api.get(`/customers/${c.id}/rent?month=${month}`).then(draw).catch((err) => setContent(box, h('div', { class: 'empty' }, err.message)));
+  load();
+  return box;
 }
 
 // A subscriber's prices: the subscribers' price, or with their own difference agreed with the station

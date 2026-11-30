@@ -525,6 +525,15 @@ CREATE TABLE IF NOT EXISTS mail_alerts_sent (
   PRIMARY KEY (user_id, key)
 );
 -- Devices each person signed in from (cookie « did »): a new one sends « Nouvelle connexion ».
+-- The station's rent (version 38): the monthly amount owed to the landlord from a month on; the
+-- landlord is a customer « Interne » whose fuel taken counts as rent paid (src/rent.js).
+CREATE TABLE IF NOT EXISTS rents (
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  from_month  TEXT NOT NULL,
+  amount      REAL NOT NULL,
+  PRIMARY KEY (customer_id, from_month)
+);
+
 -- Sign-in with Google (version 37): one row per account linked to a user.
 CREATE TABLE IF NOT EXISTS user_identities (
   provider   TEXT NOT NULL,
@@ -660,7 +669,7 @@ const MIGRATIONS = [
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 37;
+const SCHEMA_VERSION = 38;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
