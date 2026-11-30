@@ -1,8 +1,8 @@
-import { flags, edit, adminEdit, canAdmin, shareButton } from '../ui.js';
+import { flags, edit } from '../ui.js';
 import { api } from '../api.js';
 import { h, fmt, receipt, pageHeader, card, cardHeader, table, segmented, kpi, badge, button, formDialog, confirmDialog, toast, field, todayISO, isoDate, setContent, sharePdf, whatsappNumber, noticeDialog, buttonRow, nameChips } from '../ui.js';
 import { icon } from '../icons.js';
-import { photoButton, photosOn, shrink } from '../photo.js';
+import { photoButton, photosOn } from '../photo.js';
 
 let typeFilter = 'all';
 let search = '';
@@ -285,8 +285,7 @@ export async function renderCustomerDetail(page, ctx) {
         [TYPE_LABEL[typeOf(c)], c.type === 'account' && c.payment_day ? `paie avant le ${c.payment_day} du mois` : null, c.phone, c.email, c.plate].filter(Boolean).join(' · '),
         // A customer « Interne » never owes: no payment, no old debt.
         c.internal ? null : edit(button('Règlement', () => paymentDialog(c, reload), { iconName: 'card' })),
-        // The landlord's fuel taken before the app goes in as an old debt, counted against the rent.
-        c.internal && !acc.landlord ? null : edit(button('Ancienne dette', () => oldDebtDialog(c, reload), { variant: 'secondary', iconName: 'plus' })),
+        c.internal ? null : edit(button('Ancienne dette', () => oldDebtDialog(c, reload), { variant: 'secondary', iconName: 'plus' })),
         edit(button('Modifier', () => customerDialog(c, ctx, reload), { variant: 'secondary', iconName: 'edit' })),
         edit(button(c.login ? 'Accès client' : 'Créer un accès', () => loginDialog(c, ctx, reload), { variant: 'secondary', iconName: 'user' })),
         edit(button('Supprimer', () => removeCustomer(c, ctx), { variant: 'secondary', iconName: 'trash' })),
@@ -311,131 +310,11 @@ export async function renderCustomerDetail(page, ctx) {
           Object.assign(period, p);
           load();
         },
-        { shareUrl: `/api/customers/${c.id}/statement.pdf`, onOldDebt: flags.readonly ? null : (m) => removeOldDebt(c, m, reload), first: c.internal ? rentCard(c) : priceCard(acc, reload) },
+        { shareUrl: `/api/customers/${c.id}/statement.pdf`, onOldDebt: flags.readonly ? null : (m) => removeOldDebt(c, m, reload), first: priceCard(acc, reload) },
       ),
     );
   };
   await load();
-}
-
-// The station's rent, on the landlord's record (a customer « Interne »): the month's rent, the fuel they
-// took (at the pump price) and the cash paid (expenses « Loyer ») count as paid; the month's sheet as a PDF.
-const MONTHS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
-const monthName = (m) => `${MONTHS_FR[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
-function rentCard(c) {
-  const box = h('section', { class: 'card' });
-  let month = todayISO().slice(0, 7);
-  const draw = ({ rents, sheet }) => {
-    if (!rents.length && !canAdmin()) return box.remove();
-    const pick = h('input', { type: 'month', class: 'input', value: month, min: rents[0]?.from_month, max: todayISO().slice(0, 7), 'aria-label': 'Mois' });
-    pick.addEventListener('change', () => pick.value && ((month = pick.value), load()));
-    const pay = rents.length ? edit(button('Payer', () => payDialog(sheet), { iconName: 'cash' })) : null;
-    const set = adminEdit(button(rents.length ? 'Modifier' : 'Définir le loyer', () => rentDialog(rents), { variant: 'ghost' }));
-    const line = (label, value, cls = '') => h('div', { class: `summary-line ${cls}` }, h('span', {}, label), h('span', { class: 'num' }, value));
-    setContent(
-      box,
-      cardHeader('Loyer', rents.length ? `${fmt.money(rents.at(-1).amount)} par mois` : null, set),
-      rents.length ? h('div', { class: 'row no-print', style: 'margin-bottom:12px' }, pick) : null,
-      sheet
-        ? [
-            line(`Loyer de ${monthName(month)}`, fmt.money(sheet.amount)),
-            Math.abs(sheet.carried) > 0.005 ? line(sheet.carried > 0 ? 'Reste du mois d’avant' : sheet.first ? 'Carburant pris avant l’application' : 'Pris en avance le mois d’avant', fmt.money(Math.abs(sheet.carried))) : null,
-            line(`Carburant pris · ${sheet.fuel.length}`, fmt.money(sheet.fuelTotal)),
-            line(`Espèces versées · ${sheet.cash.length}`, fmt.money(sheet.cashTotal)),
-            sheet.cash.length
-              ? h(
-                  'ul',
-                  { class: 'device-list' },
-                  sheet.cash.map((e) =>
-                    h(
-                      'li',
-                      {},
-                      h('div', {}, h('strong', {}, fmt.money(e.amount)), h('div', { class: 'muted' }, `${fmt.date(e.expense_date)} · ${e.shift_id ? `poste n°${e.shift_id}` : e.method === 'mobile money' ? 'mobile money' : 'caisse'}`)),
-                      e.voucher
-                        ? h('a', { class: 'btn secondary', href: `/api/expenses/${e.id}/voucher`, target: '_blank', rel: 'noopener' }, 'Bon de sortie')
-                        : edit(voucherButton('Joindre le bon', (base64) => api.put(`/expenses/${e.id}/voucher`, { voucher: base64 }).then(() => (toast('Bon de sortie joint'), load())))),
-                    ),
-                  ),
-                )
-              : null,
-            sheet.net < -0.005
-              ? line('Carburant pris en plus, reporté', fmt.money(-sheet.net), 'total')
-              : line('Reste à payer', fmt.money(Math.max(0, sheet.net)), `total${sheet.net > 0.005 ? ' variance-neg' : ''}`),
-          ]
-        : rents.length ? h('div', { class: 'empty' }, 'Pas de loyer ce mois.') : null,
-      buttonRow([pay, sheet ? shareButton(`/api/customers/${c.id}/rent.pdf?month=${month}`, `loyer-${month}.pdf`) : null]),
-    );
-  };
-  // Paying the rent: the amount, where the money comes from, and the photo of the voucher (required).
-  async function payDialog(sheet) {
-    let voucher = null;
-    const thumb = h('img', { class: 'voucher-thumb', alt: 'Bon de sortie', hidden: true });
-    const take = voucherButton('Photo du bon de sortie', (base64) => {
-      voucher = base64;
-      thumb.src = `data:image/jpeg;base64,${base64}`;
-      thumb.hidden = false;
-    });
-    const ok = await formDialog({
-      title: `Payer le loyer — ${c.name}`,
-      grid: false,
-      fields: [
-        { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: sheet && sheet.net > 0.005 ? sheet.net.toFixed(2) : '' },
-        { name: 'source', label: 'Payé avec', type: 'segment', full: true, options: [['caisse', 'Caisse'], ['mobile money', 'Mobile money'], ['poste', 'Argent du poste']] },
-        { type: 'node', name: 'voucher', node: h('div', { class: 'stack voucher-pick' }, take, thumb) },
-      ],
-      submitLabel: 'Enregistrer le paiement',
-      onSubmit: (d) => {
-        if (!voucher) throw new Error('Joignez la photo du bon de sortie.');
-        return api.post(`/customers/${c.id}/rent/payments`, { amount: Number(d.amount), source: d.source, voucher });
-      },
-    });
-    if (ok) {
-      toast('Loyer payé');
-      month = todayISO().slice(0, 7);
-      load();
-    }
-  }
-  async function rentDialog(rents) {
-    const ok = await formDialog({
-      title: `Loyer — ${c.name}`,
-      grid: false,
-      fields: [
-        { name: 'amount', label: 'Loyer par mois ($)', type: 'number', step: '0.01', min: '0', required: true, value: rents.at(-1)?.amount ?? '' },
-        { name: 'from', label: rents.length ? 'Dès le mois' : 'Depuis le mois', type: 'month', required: true, value: rents.length ? todayISO().slice(0, 7) : month },
-      ],
-      onSubmit: (d) => api.put(`/customers/${c.id}/rent`, { amount: Number(d.amount), from: d.from, month }),
-    });
-    if (ok) {
-      toast('Loyer enregistré');
-      draw(ok);
-    }
-  }
-  const load = () => api.get(`/customers/${c.id}/rent?month=${month}`).then(draw).catch((err) => setContent(box, h('div', { class: 'empty' }, err.message)));
-  load();
-  return box;
-}
-
-// The voucher's photo: the camera or the phone's photos, reduced like the meters' photos.
-function voucherButton(label, onImage) {
-  const btn = h('button', { class: 'btn secondary', type: 'button', onClick: () => {
-    const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
-    file.addEventListener('change', async () => {
-      const photo = file.files?.[0];
-      file.remove();
-      if (!photo) return;
-      btn.disabled = true;
-      try {
-        await onImage(await shrink(photo));
-      } catch (err) {
-        toast(err.message, 'error');
-      } finally {
-        btn.disabled = false;
-      }
-    });
-    document.body.append(file);
-    file.click();
-  } }, h('span', { class: 'png-icon png-camera', 'aria-hidden': 'true' }), label);
-  return btn;
 }
 
 // A subscriber's prices: the subscribers' price, or with their own difference agreed with the station

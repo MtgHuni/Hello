@@ -2,7 +2,10 @@ const express = require('express');
 const { getSettings } = require('../db');
 const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
-const { fail, num, transaction } = require('../util');
+const { fail, num, str, transaction } = require('../util');
+const { emailParam } = require('./mail');
+const { customerNamed } = require('./customers');
+const { refreshCustomer } = require('../loyalty');
 const { rentsOf, rentSheet, rentPdf, RENT } = require('../rent');
 const { monthLabel } = require('../payroll');
 
@@ -14,36 +17,92 @@ function monthParam(value, label = 'Le mois') {
   return m;
 }
 
-// The station's rent, on the landlord's record (a customer « Interne »).
+// The station's rent: its own section « Loyer » (#/loyer), one landlord. Behind the scenes the landlord
+// is a customer « Interne » (the attendants pick them for the fuel they take, never owed), named by
+// the setting rent_landlord.
 module.exports = function rentRoutes(db) {
   const router = express.Router();
   const manager = requireRole('manager');
-  const landlord = (id) => {
-    const c = db.prepare('SELECT id, name, internal FROM customers WHERE id = ?').get(id);
-    if (!c) fail(404, 'Client introuvable.');
-    return c;
-  };
   const pdf = (res, buffer, name) => res.type('application/pdf').set('Content-Disposition', `inline; filename="${name}"`).send(buffer);
 
-  router.get('/customers/:id/rent', manager, (req, res) => {
-    const c = landlord(Number(req.params.id));
-    res.json({ rents: rentsOf(db, c.id), sheet: rentSheet(db, c.id, monthParam(req.query.month)) });
+  const landlordId = () =>
+    Number(db.prepare("SELECT value FROM settings WHERE key = 'rent_landlord'").get()?.value) || db.prepare('SELECT customer_id FROM rents LIMIT 1').get()?.customer_id || null;
+  const landlordRow = () => {
+    const id = landlordId();
+    return id ? db.prepare('SELECT id, name, phone, email, address FROM customers WHERE id = ?').get(id) || null : null;
+  };
+  const needLandlord = () => landlordRow() || fail(400, 'Ajoutez d’abord le propriétaire.', 'no_landlord');
+  const before = (id) => db.prepare('SELECT id, created_at, amount, note FROM old_debts WHERE customer_id = ? ORDER BY created_at, id').all(id);
+  const state = (month) => {
+    const c = landlordRow();
+    if (!c) return { month, landlord: null, rents: [], sheet: null, before: [] };
+    return { month, landlord: c, rents: rentsOf(db, c.id), sheet: rentSheet(db, c.id, month), before: before(c.id) };
+  };
+
+  router.get('/rent', manager, (req, res) => res.json(state(monthParam(req.query.month))));
+
+  // The landlord's details. A first landlord whose name is already a customer takes that record.
+  router.put('/rent/landlord', requireAdmin, (req, res) => {
+    const b = req.body || {};
+    const name = str(b.name, 'Le nom du propriétaire', { max: 120 });
+    const phone = str(b.phone, 'Le téléphone', { required: false, max: 30 }) || null;
+    const email = emailParam(b.email);
+    const address = str(b.address, 'L’adresse', { required: false, max: 200 }) || null;
+    const current = landlordRow();
+    transaction(db, () => {
+      let id = current?.id;
+      const other = customerNamed(db, name, id || 0);
+      if (!id && other) id = other.id;
+      else if (other) fail(409, `Un client s’appelle déjà « ${other.name} ».`, 'duplicate');
+      if (id) {
+        db.prepare("UPDATE customers SET name = ?, phone = ?, email = ?, address = ?, type = 'individual', internal = 1, needs_review = 0, active = 1 WHERE id = ?").run(
+          name,
+          phone,
+          email,
+          address,
+          id,
+        );
+      } else {
+        id = Number(db.prepare("INSERT INTO customers (type, internal, name, phone, email, address) VALUES ('individual', 1, ?, ?, ?, ?)").run(name, phone, email, address).lastInsertRowid);
+      }
+      db.prepare("INSERT INTO settings (key, value) VALUES ('rent_landlord', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(id));
+      refreshCustomer(db, id);
+      audit(db, req, { category: 'clients', action: 'landlord', entity: 'customers', id, summary: `Propriétaire : ${name}`, before: current, after: { name, phone, email, address } });
+    });
+    res.json(state(monthParam(b.month)));
   });
 
-  // A rent from a month on (0 ends it). Only a customer « Interne » pays nothing for the fuel they take.
-  router.put('/customers/:id/rent', requireAdmin, (req, res) => {
-    const c = landlord(Number(req.params.id));
-    if (!c.internal) fail(400, 'Le propriétaire doit être un client « Interne ».', 'not_internal');
+  // A rent from a month on (0 ends it).
+  router.put('/rent', requireAdmin, (req, res) => {
+    const c = needLandlord();
     const amount = num(req.body?.amount, 'Le loyer', { min: 0, max: 1e7 });
     const from = monthParam(req.body?.from, 'Le mois de départ');
-    const before = rentsOf(db, c.id);
+    const was = rentsOf(db, c.id);
     db.prepare('INSERT INTO rents (customer_id, from_month, amount) VALUES (?, ?, ?) ON CONFLICT (customer_id, from_month) DO UPDATE SET amount = excluded.amount').run(c.id, from, amount);
-    audit(db, req, { category: 'clients', action: 'rent', entity: 'customers', id: c.id, summary: `Loyer de ${c.name} : ${amount} $ par mois dès ${from}`, before, after: rentsOf(db, c.id) });
-    res.json({ rents: rentsOf(db, c.id), sheet: rentSheet(db, c.id, monthParam(req.body?.month)) });
+    audit(db, req, { category: 'clients', action: 'rent', entity: 'customers', id: c.id, summary: `Loyer de ${c.name} : ${amount} $ par mois dès ${from}`, before: was, after: rentsOf(db, c.id) });
+    res.json(state(monthParam(req.body?.month)));
   });
 
-  router.get('/customers/:id/rent.pdf', manager, (req, res) => {
-    const c = landlord(Number(req.params.id));
+  // The fuel taken before the app: an old debt of the landlord's record, never owed, rent paid ahead.
+  router.post('/rent/before', manager, (req, res) => {
+    const c = needLandlord();
+    const amount = Math.round(num(req.body?.amount, 'Le montant', { min: 0.01, max: 1e8 }) * 100) / 100;
+    const note = str(req.body?.note, 'La remarque', { required: false, max: 200 }) || null;
+    const id = Number(db.prepare('INSERT INTO old_debts (customer_id, amount, note, user_id) VALUES (?, ?, ?, ?)').run(c.id, amount, note, req.user.id).lastInsertRowid);
+    audit(db, req, { category: 'clients', action: 'rent_before', entity: 'old_debts', id, summary: `Carburant pris avant l’application par ${c.name} : ${amount.toFixed(2)} $${note ? ` (${note})` : ''}` });
+    res.status(201).json(state(monthParam(req.body?.month)));
+  });
+  router.delete('/rent/before/:id', manager, (req, res) => {
+    const c = needLandlord();
+    const d = db.prepare('SELECT * FROM old_debts WHERE id = ? AND customer_id = ?').get(Number(req.params.id), c.id);
+    if (!d) fail(404, 'Ligne introuvable.');
+    db.prepare('DELETE FROM old_debts WHERE id = ?').run(d.id);
+    audit(db, req, { category: 'clients', action: 'rent_before_removed', entity: 'old_debts', id: d.id, summary: `Carburant pris avant l’application retiré : ${d.amount.toFixed(2)} $`, before: d });
+    res.json(state(monthParam(req.query.month)));
+  });
+
+  router.get('/rent.pdf', manager, (req, res) => {
+    const c = needLandlord();
     const month = monthParam(req.query.month);
     const sheet = rentSheet(db, c.id, month);
     if (!sheet) fail(404, 'Pas de loyer pour ce mois.');
@@ -61,13 +120,15 @@ module.exports = function rentRoutes(db) {
   }
   const keepVoucher = (expenseId, data, userId) =>
     db
-      .prepare('INSERT INTO expense_files (expense_id, mime, data, user_id) VALUES (?, ?, ?, ?) ON CONFLICT (expense_id) DO UPDATE SET data = excluded.data, user_id = excluded.user_id, created_at = datetime(\'now\')')
+      .prepare(
+        "INSERT INTO expense_files (expense_id, mime, data, user_id) VALUES (?, ?, ?, ?) ON CONFLICT (expense_id) DO UPDATE SET data = excluded.data, user_id = excluded.user_id, created_at = datetime('now')",
+      )
       .run(expenseId, 'image/jpeg', data, userId);
 
   // Paying the rent: an expense « Loyer » from the till, the mobile money or the open shift's money,
   // with its voucher.
-  router.post('/customers/:id/rent/payments', manager, (req, res) => {
-    const c = landlord(Number(req.params.id));
+  router.post('/rent/payments', manager, (req, res) => {
+    const c = needLandlord();
     if (!rentsOf(db, c.id).length) fail(400, 'Définissez d’abord le loyer.');
     const b = req.body || {};
     const amount = Math.round(num(b.amount, 'Le montant', { min: 0.01, max: 1e8 }) * 100) / 100;
@@ -78,7 +139,7 @@ module.exports = function rentRoutes(db) {
       shiftId = db.prepare("SELECT id FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get()?.id;
       if (!shiftId) fail(409, 'Aucun poste ouvert : payez avec la caisse ou le mobile money.', 'no_open_shift');
     }
-    const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
+    const month = thisMonth();
     const id = transaction(db, () => {
       const e = db
         .prepare(
@@ -92,7 +153,7 @@ module.exports = function rentRoutes(db) {
       audit(db, req, { category: 'caisse', action: 'rent_payment', entity: 'expenses', id: expenseId, summary: `Loyer payé à ${c.name} : ${amount.toFixed(2)} $ (${from}), bon de sortie joint` });
       return expenseId;
     });
-    res.status(201).json({ id, sheet: rentSheet(db, c.id, month) });
+    res.status(201).json({ id, ...state(month) });
   });
 
   // A voucher attached afterwards to an expense « Loyer » (or replaced), and the picture itself.
