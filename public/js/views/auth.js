@@ -8,7 +8,13 @@ function brandPanel() {
   return h('div', { class: 'auth-brand', 'aria-hidden': 'true' }, h('div', { class: 'auth-brand-inner' }, brandMark(), h('div', { class: 'auth-brand-name' }, flags.station || 'MTG Station')));
 }
 
-function authForm({ title, lead, fields, submitLabel, onSubmit, wide, footer, below }) {
+// « Continuer avec Google »: the server sends the person to Google and back (GOOGLE_CLIENT_ID set).
+const googleButton = () =>
+  flags.google
+    ? h('div', { class: 'auth-alt' }, h('span', { class: 'auth-or' }, 'ou'), h('a', { class: 'btn secondary large block', href: '/api/auth/google' }, 'Continuer avec Google'))
+    : null;
+
+function authForm({ title, lead, fields, submitLabel, onSubmit, wide, footer, below, after }) {
   const error = h('p', { class: 'form-error', hidden: true, role: 'alert' });
   const submit = h('button', { class: 'btn large block', type: 'submit' }, submitLabel);
   const form = h(
@@ -18,6 +24,7 @@ function authForm({ title, lead, fields, submitLabel, onSubmit, wide, footer, be
     below || null,
     error,
     submit,
+    after || null,
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -121,6 +128,7 @@ export function renderLogin(root, stationName, onDone) {
         { name: 'password', label: 'Mot de passe', type: 'password', required: true, autocomplete: 'current-password' },
       ],
       below: h('a', { class: 'auth-forgot', href: '#', onClick: (e) => (e.preventDefault(), renderForgot(root, stationName, onDone)) }, 'Mot de passe oublié ?'),
+      after: googleButton(),
       onSubmit: async (d) => {
         await api.post('/auth/login', d);
         onDone();
@@ -143,6 +151,7 @@ export function renderRegister(root, stationName, onDone) {
         { name: 'phone', label: 'Téléphone', type: 'tel', required: true, autocomplete: 'tel', placeholder: '+243 …' },
         { name: 'password', label: 'Mot de passe', type: 'password', required: true, autocomplete: 'new-password' },
       ],
+      after: googleButton(),
       onSubmit: async (d) => {
         await api.post('/register', d);
         onDone();
@@ -151,6 +160,40 @@ export function renderRegister(root, stationName, onDone) {
     }),
   );
   root.querySelector('input')?.focus();
+}
+
+// Back from Google with no account yet: the name Google gave, and the phone (the customer's login).
+export async function renderGoogleSignup(root, stationName, onDone) {
+  const pending = await api.get('/auth/google/pending').catch(() => null);
+  if (!pending) {
+    return setContent(
+      root,
+      authMessage({
+        title: 'Connexion expirée',
+        lead: 'La connexion Google a expiré.',
+        action: h('div', { class: 'stack' }, h('a', { class: 'btn large block', href: '/api/auth/google' }, 'Continuer avec Google'), h('p', { class: 'auth-footer' }, backToLogin(root, stationName, onDone))),
+      }),
+    );
+  }
+  setContent(
+    root,
+    authForm({
+      title: 'Créer mon compte',
+      lead: pending.email || `Client de ${stationName}`,
+      submitLabel: 'Créer mon compte',
+      fields: [
+        { name: 'name', label: 'Nom complet', required: true, autocomplete: 'name', value: pending.name },
+        { name: 'phone', label: 'Téléphone', type: 'tel', required: true, autocomplete: 'tel', placeholder: '+243 …' },
+      ],
+      onSubmit: async (d) => {
+        await api.post('/register/google', d);
+        history.replaceState(null, '', '/');
+        onDone();
+      },
+      footer: backToLogin(root, stationName, onDone),
+    }),
+  );
+  root.querySelector('input[name=phone]')?.focus();
 }
 
 export function renderSetup(root, onDone) {

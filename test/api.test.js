@@ -2788,3 +2788,126 @@ test('migration 36 : la monnaie d’un poste clôturé va au suivant', () => {
   old.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('connexion Google, Mon compte et appareils connectés', async () => {
+  const google = require('../src/google');
+  const saved = { id: process.env.GOOGLE_CLIENT_ID, secret: process.env.GOOGLE_CLIENT_SECRET, profile: google.profile };
+  process.env.GOOGLE_CLIENT_ID = 'client-test';
+  process.env.GOOGLE_CLIENT_SECRET = 'secret-test';
+  const profiles = { 'code-a': { subject: 'g-111', email: 'awa@gmail.com', name: 'Awa Google' }, 'code-b': { subject: 'g-222', email: 'gerant@gmail.com', name: 'Gérant' } };
+  google.profile = async (code) => profiles[code];
+  // A browser that keeps every cookie and does not follow redirects.
+  const browser = () => {
+    const jar = {};
+    return async (method, url, body, extra = {}) => {
+      const res = await fetch(baseUrl + url, {
+        method,
+        redirect: 'manual',
+        headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), Cookie: Object.entries({ ...jar, ...extra }).map(([k, v]) => `${k}=${v}`).join('; ') },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      for (const c of res.headers.getSetCookie()) {
+        const [pair] = c.split(';');
+        const [k, ...v] = pair.split('=');
+        if (v.join('=') === '' || /Expires=Thu, 01 Jan 1970/.test(c)) delete jar[k];
+        else jar[k] = v.join('=');
+      }
+      const text = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
+      return { status: res.status, data, location: res.headers.get('location'), jar };
+    };
+  };
+  const signIn = async (b, code, mode = '') => {
+    const start = await b('GET', `/api/auth/google${mode}`);
+    assert.strictEqual(start.status, 303);
+    assert.match(start.location, /^https:\/\/accounts\.google\.com\//);
+    const state = new URL(start.location).searchParams.get('state');
+    assert.match(new URL(start.location).searchParams.get('redirect_uri'), /\/api\/auth\/google\/callback$/);
+    return b('GET', `/api/auth/google/callback?state=${state}&code=${code}`);
+  };
+  try {
+    assert.strictEqual((await gerant('GET', '/api/setup')).data.google, true);
+
+    // A wrong state is refused.
+    const intrus = browser();
+    await intrus('GET', '/api/auth/google');
+    assert.strictEqual((await intrus('GET', '/api/auth/google/callback?state=faux&code=code-a')).location, '/?google=erreur');
+
+    // Nobody with this Google account: the customer gives their phone, the account opens without password.
+    const awa = browser();
+    const back = await signIn(awa, 'code-a');
+    assert.strictEqual(back.location, '/?google=inscription');
+    assert.deepStrictEqual((await awa('GET', '/api/auth/google/pending')).data, { name: 'Awa Google', email: 'awa@gmail.com' });
+    assert.strictEqual((await awa('POST', '/api/register/google', { name: 'Awa Google', phone: '0991 234 567' })).status, 201);
+    let me = (await awa('GET', '/api/me/profile')).data;
+    assert.strictEqual(me.login, '0991234567');
+    assert.strictEqual(me.customer, true);
+    assert.strictEqual(me.email, 'awa@gmail.com');
+    assert.strictEqual(me.verified, true);
+    assert.strictEqual(me.hasPassword, false);
+    assert.deepStrictEqual(me.google, { enabled: true, linked: true, email: 'awa@gmail.com' });
+    assert.strictEqual(me.devices.length, 1);
+    assert.strictEqual(me.devices[0].current, true);
+    const record = db.prepare('SELECT c.needs_review, c.phone FROM customers c JOIN users u ON u.customer_id = c.id WHERE u.login = ?').get('0991234567');
+    assert.deepStrictEqual({ ...record }, { needs_review: 1, phone: '0991234567' });
+    // No password: the login form refuses any, and Google cannot be unlinked yet.
+    assert.strictEqual((await client()('POST', '/api/auth/login', { login: '0991234567', password: '' })).status, 401);
+    assert.strictEqual((await awa('DELETE', '/api/me/identities/google')).data.code, 'no_password');
+    // The first password needs no current one.
+    assert.strictEqual((await awa('POST', '/api/auth/password', { password: 'awa-secret-1' })).status, 200);
+    assert.strictEqual((await client()('POST', '/api/auth/login', { login: '0991234567', password: 'awa-secret-1' })).status, 200);
+    assert.strictEqual((await awa('POST', '/api/auth/password', { password: 'autre-secret' })).status, 400);
+
+    // Back with the same Google account: signed in at once, on a second device.
+    const awa2 = browser();
+    assert.strictEqual((await signIn(awa2, 'code-a')).location, '/');
+    me = (await awa2('GET', '/api/me/profile')).data;
+    assert.strictEqual(me.devices.length, 3);
+    assert.strictEqual(me.devices.filter((d) => d.current).length, 1);
+
+    // Name and phone: the customer's phone is their login and their record's phone.
+    me = (await awa2('PUT', '/api/me/profile', { name: 'Awa Mukendi', phone: '+243 990 000 111' })).data;
+    assert.strictEqual(me.login, '+243990000111');
+    assert.strictEqual(db.prepare('SELECT c.name, c.phone FROM customers c JOIN users u ON u.customer_id = c.id WHERE u.login = ?').get('+243990000111').name, 'Awa Mukendi');
+    assert.strictEqual((await awa2('PUT', '/api/me/profile', { name: 'Awa Mukendi', phone: 'abc' })).status, 400);
+
+    // Every other device signed out; this one stays.
+    const current = me.devices.find((d) => d.current);
+    assert.strictEqual((await awa2('DELETE', `/api/me/sessions/${current.id}`)).status, 400);
+    me = (await awa2('DELETE', '/api/me/sessions/others')).data;
+    assert.strictEqual(me.devices.length, 1);
+    assert.strictEqual((await awa('GET', '/api/me/profile')).status, 401);
+
+    // Unlinked once a password exists.
+    assert.strictEqual((await awa2('DELETE', '/api/me/identities/google')).data.google.linked, false);
+
+    // The team links Google from Mon compte; an account Google already used elsewhere is refused.
+    const chef = browser();
+    // The admin's session, opened directly (their password changed in an earlier test).
+    const token = require('node:crypto').randomBytes(32).toString('base64url');
+    const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+    db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(require('node:crypto').createHash('sha256').update(token).digest('hex'), adminId);
+    const start = await chef('GET', '/api/auth/google?mode=link', null, { sid: token });
+    const state = new URL(start.location).searchParams.get('state');
+    assert.strictEqual((await chef('GET', `/api/auth/google/callback?state=${state}&code=code-b`, null, { sid: token })).location, '/?google=associe#/compte');
+    assert.strictEqual((await chef('GET', '/api/me/profile', null, { sid: token })).data.google.email, 'gerant@gmail.com');
+    profiles['code-c'] = { subject: 'g-222', email: 'gerant@gmail.com', name: 'X' };
+    const autre = browser();
+    await autre('POST', '/api/auth/login', { login: '+243990000111', password: 'awa-secret-1' });
+    assert.strictEqual((await signIn(autre, 'code-c', '?mode=link')).location, '/?google=deja-lie#/compte');
+    // The team member then signs in with Google; the session carries their role.
+    const chef2 = browser();
+    assert.strictEqual((await signIn(chef2, 'code-b')).location, '/');
+    assert.strictEqual((await chef2('GET', '/api/auth/me')).data.user.admin, true);
+    assert.strictEqual((await chef2('GET', '/api/auth/me')).data.user.session_id, undefined);
+  } finally {
+    google.profile = saved.profile;
+    if (saved.id === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = saved.id;
+    if (saved.secret === undefined) delete process.env.GOOGLE_CLIENT_SECRET;
+    else process.env.GOOGLE_CLIENT_SECRET = saved.secret;
+  }
+});
