@@ -77,7 +77,7 @@ function customerRoutes(db, { mailer } = {}) {
         .prepare(
           `SELECT
              (SELECT COALESCE(SUM(amount), 0) FROM sales WHERE customer_id = ? AND kind = 'credit' AND date(created_at, 'localtime') < ? AND NOT (SELECT internal FROM customers WHERE id = customer_id)) +
-             (SELECT COALESCE(SUM(amount), 0) FROM old_debts WHERE customer_id = ? AND date(created_at, 'localtime') < ?) -
+             (SELECT COALESCE(SUM(amount), 0) FROM old_debts WHERE customer_id = ? AND date(created_at, 'localtime') < ? AND NOT (SELECT internal FROM customers WHERE id = customer_id)) -
              (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE customer_id = ? AND date(created_at, 'localtime') < ?) AS v`,
         )
         .get(id, from, id, from, id, from).v;
@@ -104,8 +104,9 @@ function customerRoutes(db, { mailer } = {}) {
         date: d.created_at,
         type: 'old_debt',
         id: d.id,
-        label: `Ancienne dette, d’avant l’application${d.note ? ` — ${d.note}` : ''}${d.shift_id ? ` (déclarée à la pompe, poste n°${d.shift_id})` : ''}`,
-        debit: d.amount,
+        // A customer « Interne » (the landlord): fuel taken before the app, counted against the rent, never owed.
+        label: `${customer.internal ? 'Carburant pris avant l’application' : 'Ancienne dette, d’avant l’application'}${d.note ? ` — ${d.note}` : ''}${d.shift_id ? ` (déclarée à la pompe, poste n°${d.shift_id})` : ''}`,
+        debit: customer.internal ? 0 : d.amount,
         credit: 0,
         amount: d.amount,
       })),
@@ -130,8 +131,9 @@ function customerRoutes(db, { mailer } = {}) {
       customer,
       prices: customerPriceList(db, customer), // what they pay per fuel, their own price for a subscriber
       balance: customerBalance(db, customer.id), // today, whatever the period shown
+      landlord: !!db.prepare('SELECT 1 FROM rents WHERE customer_id = ?').get(customer.id), // the station's rent is paid to them
       // What a customer « Interne » took over the period (never owed).
-      consumed: customer.internal ? round(sales.filter((x) => x.kind === 'credit').reduce((t, x) => t + x.amount, 0)) : null,
+      consumed: customer.internal ? round(sales.filter((x) => x.kind === 'credit').reduce((t, x) => t + x.amount, 0) + oldDebts.reduce((t, x) => t + x.amount, 0)) : null,
       dues: customer.type === 'account' ? subscriberDues(db, customer.id, settings.subscriberGraceDays) : null,
       combos: {
         balance: customer.loyalty_points,

@@ -2911,3 +2911,87 @@ test('connexion Google, Mon compte et appareils connectés', async () => {
     else process.env.GOOGLE_CLIENT_SECRET = saved.secret;
   }
 });
+
+test('loyer : le carburant pris par le propriétaire compte comme paiement, fiche PDF du mois', async () => {
+  const crypto = require('node:crypto');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(crypto.createHash('sha256').update(token).digest('hex'), adminId);
+  const admin = async (method, url, body) => {
+    const res = await fetch(baseUrl + url, { method, headers: { Cookie: `sid=${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const type = res.headers.get('content-type') || '';
+    return { status: res.status, type, data: type.includes('json') ? await res.json() : Buffer.from(await res.arrayBuffer()) };
+  };
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
+  const prev = (() => {
+    const [y, m] = month.split('-').map(Number);
+    return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+  })();
+
+  const bailleur = (await admin('POST', '/api/customers', { type: 'individual', name: 'Bailleur Kasongo', phone: '0990001122' })).data;
+  assert.strictEqual((await admin('PUT', `/api/customers/${bailleur.id}/rent`, { amount: 500, from: prev })).data.code, 'not_internal');
+  assert.strictEqual((await admin('PUT', `/api/customers/${bailleur.id}`, { type: 'internal' })).status, 200);
+  let r = (await admin('PUT', `/api/customers/${bailleur.id}/rent`, { amount: 500, from: prev, month })).data;
+  assert.deepStrictEqual(r.rents.map((x) => ({ ...x })), [{ from_month: prev, amount: 500 }]);
+
+  // Last month: 300 $ of fuel taken, no cash: 200 $ left, carried to this month.
+  const shift = db.prepare('SELECT id FROM shifts ORDER BY id LIMIT 1').get();
+  const nozzle = db.prepare('SELECT n.id, t.product_id FROM nozzles n JOIN tanks t ON t.id = n.tank_id LIMIT 1').get();
+  const sale = db.prepare("INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, created_at) VALUES (?, ?, ?, ?, 'credit', ?, 1.5, ?, ?)");
+  sale.run(shift.id, bailleur.id, nozzle.id, nozzle.product_id, 200, 300, `${prev}-15 10:00:00`);
+  // This month: 150 $ of fuel and 400 $ in cash (an expense « Loyer »).
+  sale.run(shift.id, bailleur.id, nozzle.id, nozzle.product_id, 100, 150, `${month}-01 10:00:00`);
+  assert.strictEqual((await admin('POST', '/api/expenses', { expenseDate: `${month}-01`, category: 'Loyer', amount: 400, description: 'Loyer', method: 'espèces' })).status, 201);
+
+  r = (await admin('GET', `/api/customers/${bailleur.id}/rent?month=${prev}`)).data.sheet;
+  assert.strictEqual(r.fuelTotal, 300);
+  assert.strictEqual(r.net, 200);
+  r = (await admin('GET', `/api/customers/${bailleur.id}/rent?month=${month}`)).data.sheet;
+  assert.deepStrictEqual({ amount: r.amount, carried: r.carried, fuelTotal: r.fuelTotal, cashTotal: r.cashTotal, paid: r.paid, net: r.net }, { amount: 500, carried: 200, fuelTotal: 150, cashTotal: 400, paid: 550, net: 150 });
+  // The landlord owes nothing: their fuel is never a debt.
+  assert.strictEqual((await customer(bailleur.id)).customer?.balance ?? 0, 0);
+
+  // Before the first month: no sheet.
+  const [y] = prev.split('-');
+  assert.strictEqual((await admin('GET', `/api/customers/${bailleur.id}/rent?month=${Number(y) - 1}-01`)).data.sheet, null);
+
+  const pdf = await admin('GET', `/api/customers/${bailleur.id}/rent.pdf?month=${month}`);
+  assert.strictEqual(pdf.type, 'application/pdf');
+  const text = pdf.data.toString('latin1');
+  assert.match(text, /Fiche de paiement du loyer/);
+  assert.match(text, /Reste \\340 payer par la station/);
+  assert.match(text, /150,00 \$/);
+
+  // Paying the rent needs the voucher; it is kept with the expense and annexed to the month's sheet.
+  const jpeg = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+  assert.strictEqual((await admin('POST', `/api/customers/${bailleur.id}/rent/payments`, { amount: 150, source: 'caisse' })).data.code, 'voucher_required');
+  assert.strictEqual((await admin('POST', `/api/customers/${bailleur.id}/rent/payments`, { amount: 150, source: 'caisse', voucher: Buffer.from('pas une image').toString('base64') })).status, 400);
+  const paid = await admin('POST', `/api/customers/${bailleur.id}/rent/payments`, { amount: 150, source: 'caisse', voucher: jpeg });
+  assert.strictEqual(paid.status, 201, JSON.stringify(paid.data));
+  assert.strictEqual(paid.data.sheet.net, 0);
+  assert.strictEqual(paid.data.sheet.cash.find((e) => e.id === paid.data.id).voucher, 1);
+  const image = await admin('GET', `/api/expenses/${paid.data.id}/voucher`);
+  assert.strictEqual(image.type, 'image/jpeg');
+  assert.strictEqual(image.data.toString('base64'), jpeg);
+  // A voucher attached afterwards to an earlier rent expense; never to another kind of expense.
+  const earlier = paid.data.sheet.cash.find((e) => !e.voucher);
+  assert.strictEqual((await admin('PUT', `/api/expenses/${earlier.id}/voucher`, { voucher: jpeg })).status, 200);
+  const other = (await admin('POST', '/api/expenses', { category: 'Électricité', amount: 10, description: 'SNEL', method: 'espèces' })).data;
+  assert.strictEqual((await admin('PUT', `/api/expenses/${other.id}/voucher`, { voucher: jpeg })).status, 400);
+  const annexed = (await admin('GET', `/api/customers/${bailleur.id}/rent.pdf?month=${month}`)).data.toString('latin1');
+  assert.strictEqual((annexed.match(/\/Subtype \/Image/g) || []).length, 2);
+  assert.match(annexed, /Bon de sortie/);
+  // The expense removed, its voucher goes with it.
+  assert.strictEqual((await admin('DELETE', `/api/expenses/${paid.data.id}`)).status, 204);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM expense_files WHERE expense_id = ?').get(paid.data.id).n, 0);
+
+  // The fuel the landlord took before the app: an old debt, counted as rent paid ahead, never owed.
+  assert.strictEqual((await admin('POST', `/api/customers/${bailleur.id}/old-debts`, { amount: 2000, note: 'Carburant de janvier à octobre' })).status, 201);
+  const record = (await admin('GET', `/api/customers/${bailleur.id}`)).data;
+  assert.strictEqual(record.landlord, true);
+  assert.strictEqual(record.balance, 0);
+  assert.ok(record.movements.some((m) => m.type === 'old_debt' && m.debit === 0 && /Carburant pris avant/.test(m.label)));
+  assert.ok(!(await admin('GET', '/api/customers')).data.some((x) => x.id === bailleur.id && x.balance !== 0));
+  r = (await admin('GET', `/api/customers/${bailleur.id}/rent?month=${prev}`)).data.sheet;
+  assert.deepStrictEqual({ first: r.first, before: r.before, carried: r.carried, net: r.net }, { first: true, before: 2000, carried: -2000, net: -1800 });
+});

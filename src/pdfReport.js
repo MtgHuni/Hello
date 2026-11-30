@@ -245,6 +245,27 @@ class Report {
     });
   }
 
+  // A picture on a page of its own (an attached voucher): its title, then the image as large as fits.
+  annex(title, jpeg) {
+    const { pdf, L, R } = this;
+    pdf.addPage();
+    this.onBreak = null;
+    this.y = this.TOP;
+    pdf.text(L, this.y, title, { size: 13, bold: true });
+    this.y += 8;
+    pdf.line(L, this.y, R, this.y, { color: INK, width: 1 });
+    const top = this.y + 16;
+    const info = require('./pdf').jpegInfo(jpeg);
+    if (!info) {
+      pdf.text(L, top + 12, 'Image illisible.', { size: 10.5, color: GREY });
+      return;
+    }
+    const scale = Math.min((R - L) / info.width, (this.BOTTOM - top) / info.height);
+    const w = info.width * scale;
+    pdf.image(jpeg, L + (R - L - w) / 2, top, w, info.height * scale);
+    this.y = this.BOTTOM;
+  }
+
   // Footers on every page, then the file.
   finish() {
     const { pdf, L, R } = this;

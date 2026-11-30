@@ -5,7 +5,7 @@ const { getSettings } = require('./db');
 // before the app, minus payments. What a customer « Interne » takes is never owed.
 const balanceSql = (id) => `(SELECT COALESCE(SUM(amount), 0) FROM sales WHERE customer_id = ${id} AND kind = 'credit'
     AND NOT (SELECT internal FROM customers WHERE id = ${id})) +
-  (SELECT COALESCE(SUM(amount), 0) FROM old_debts WHERE customer_id = ${id}) -
+  (SELECT COALESCE(SUM(amount), 0) FROM old_debts WHERE customer_id = ${id} AND NOT (SELECT internal FROM customers WHERE id = ${id})) -
   (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE customer_id = ${id})`;
 
 // Payments settle a customer's debts from the oldest to the newest: debts from before the
@@ -13,8 +13,10 @@ const balanceSql = (id) => `(SELECT COALESCE(SUM(amount), 0) FROM sales WHERE cu
 function creditAllocation(db, customerId) {
   let remaining = db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM payments WHERE customer_id = ?').get(customerId).v;
   const oldDebts = db
-    .prepare('SELECT id, amount, 0 AS points, 0 AS points_due, NULL AS day, 1 AS old FROM old_debts WHERE customer_id = ? ORDER BY created_at, id')
-    .all(customerId);
+    .prepare(
+      'SELECT id, amount, 0 AS points, 0 AS points_due, NULL AS day, 1 AS old FROM old_debts WHERE customer_id = ? AND NOT (SELECT internal FROM customers WHERE id = ?) ORDER BY created_at, id',
+    )
+    .all(customerId, customerId);
   const sales = db
     .prepare(
       `SELECT id, amount, points, points_due, date(created_at, 'localtime') AS day, 0 AS old

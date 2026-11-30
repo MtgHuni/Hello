@@ -525,6 +525,27 @@ CREATE TABLE IF NOT EXISTS mail_alerts_sent (
   PRIMARY KEY (user_id, key)
 );
 -- Devices each person signed in from (cookie « did »): a new one sends « Nouvelle connexion ».
+-- The station's rent (version 38): the monthly amount owed to the landlord from a month on; the
+-- landlord is a customer « Interne » whose fuel taken counts as rent paid (src/rent.js).
+CREATE TABLE IF NOT EXISTS rents (
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  from_month  TEXT NOT NULL,
+  amount      REAL NOT NULL,
+  PRIMARY KEY (customer_id, from_month)
+);
+
+-- A paper attached to an expense (version 38: the landlord's voucher, « bon de sortie », with a rent
+-- payment): a JPEG reduced on the phone, kept in the base so the backups carry it.
+CREATE TABLE IF NOT EXISTS expense_files (
+  expense_id INTEGER PRIMARY KEY REFERENCES expenses(id),
+  mime       TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  user_id    INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS expense_files_gone AFTER DELETE ON expenses
+BEGIN DELETE FROM expense_files WHERE expense_id = old.id; END;
+
 -- Sign-in with Google (version 37): one row per account linked to a user.
 CREATE TABLE IF NOT EXISTS user_identities (
   provider   TEXT NOT NULL,
@@ -660,7 +681,7 @@ const MIGRATIONS = [
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 37;
+const SCHEMA_VERSION = 38;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {

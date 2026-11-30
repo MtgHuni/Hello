@@ -89,9 +89,25 @@ function literal(text) {
 
 const rgb = (c) => c.map((v) => (v / 255).toFixed(3)).join(' ');
 
+// Width, height and colour channels of a JPEG, read from its frame header (SOFn).
+function jpegInfo(buf) {
+  if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) return null;
+    const m = buf[i + 1];
+    if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) {
+      return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7), channels: buf[i + 9] };
+    }
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
 class Pdf {
   constructor({ title = '' } = {}) {
     this.title = title;
+    this.images = [];
     this.pages = [];
     this.width = PAGE_W;
     this.height = PAGE_H;
@@ -129,6 +145,15 @@ class Pdf {
     return this;
   }
 
+  // A JPEG drawn in the box x, y, w, h (page coordinates, top left); false when it cannot be read.
+  image(jpeg, x, y, w, h) {
+    const info = jpegInfo(jpeg);
+    if (!info) return false;
+    const n = this.images.push({ data: jpeg, ...info });
+    this.ops.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${x.toFixed(2)} ${(PAGE_H - y - h).toFixed(2)} cm /Im${n} Do Q`);
+    return true;
+  }
+
   // A filled outline: ['M', x, y], ['L', x, y], ['C', x1, y1, x2, y2, x, y], ['Z'], in page coordinates.
   shape(commands, color) {
     const p = (x, y) => `${x.toFixed(2)} ${(PAGE_H - y).toFixed(2)}`;
@@ -150,12 +175,20 @@ class Pdf {
     add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
     add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
     const info = add(`<< /Title ${literal(this.title)} /Producer (MTG Station) >>`);
+    const space = { 1: '/DeviceGray', 3: '/DeviceRGB', 4: '/DeviceCMYK' };
+    const images = this.images.map(
+      (im) =>
+        add(
+          `<< /Type /XObject /Subtype /Image /Width ${im.width} /Height ${im.height} /ColorSpace ${space[im.channels] || '/DeviceRGB'} /BitsPerComponent 8 /Filter /DCTDecode${im.channels === 4 ? ' /Decode [1 0 1 0 1 0 1 0]' : ''} /Length ${im.data.length} >>\nstream\n${im.data.toString('latin1')}\nendstream`,
+        ),
+    );
+    const xobjects = images.length ? ` /XObject << ${images.map((o, i) => `/Im${i + 1} ${o} 0 R`).join(' ')} >>` : '';
     const kids = [];
     for (const ops of this.pages) {
       const stream = ops.join('\n');
       const content = add(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
       kids.push(
-        add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${content} 0 R >>`),
+        add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xobjects} >> /Contents ${content} 0 R >>`),
       );
     }
     objects[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
@@ -174,4 +207,4 @@ class Pdf {
   }
 }
 
-module.exports = { Pdf, textWidth, fit, wrap };
+module.exports = { Pdf, textWidth, fit, wrap, jpegInfo };
