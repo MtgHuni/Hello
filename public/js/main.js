@@ -5,6 +5,7 @@ import { icon, brandMark } from './icons.js';
 import { enhance } from './motion.js';
 import { renderLogin, renderSetup, renderForgot, renderReset, renderGoogleSignup } from './views/auth.js';
 import { renderMe } from './views/me.js';
+import { renderRent } from './views/rent.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderShifts, renderShiftDetail } from './views/shifts.js';
 import { renderAttendant, renderMyShifts } from './views/attendant.js';
@@ -32,6 +33,7 @@ const NAV = {
     ['clients', 'Clients', 'users', renderCustomers],
     ['depenses', 'Dépenses', 'wallet', renderExpenses],
     ['agents', 'Agents', 'user', renderStaff],
+    ['loyer', 'Loyer', 'card', renderRent],
     ['cuves', 'Cuves', 'tank', renderTanks],
     ['rapports', 'Rapports', 'chart', renderReports],
     ['reglages', 'Réglages', 'settings', renderSettings],

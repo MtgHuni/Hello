@@ -131,7 +131,6 @@ function customerRoutes(db, { mailer } = {}) {
       customer,
       prices: customerPriceList(db, customer), // what they pay per fuel, their own price for a subscriber
       balance: customerBalance(db, customer.id), // today, whatever the period shown
-      landlord: !!db.prepare('SELECT 1 FROM rents WHERE customer_id = ?').get(customer.id), // the station's rent is paid to them
       // What a customer « Interne » took over the period (never owed).
       consumed: customer.internal ? round(sales.filter((x) => x.kind === 'credit').reduce((t, x) => t + x.amount, 0) + oldDebts.reduce((t, x) => t + x.amount, 0)) : null,
       dues: customer.type === 'account' ? subscriberDues(db, customer.id, settings.subscriberGraceDays) : null,
