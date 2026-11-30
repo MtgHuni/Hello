@@ -2097,3 +2097,12 @@ input.switch { width: 52px; height: 30px; border: 2px solid var(--text); border-
 input.switch::before { top: 4px; left: 4px; width: 18px; height: 18px; border-radius: 0; background: var(--text); box-shadow: none; }
 input.switch:checked { background: var(--accent); border-color: var(--accent); }
 input.switch:checked::before { transform: translateX(22px); background: var(--bg); }
+
+/* Mon compte et connexion Google (version 37) */
+.auth-alt { display: flex; flex-direction: column; gap: 12px; }
+.auth-or { display: flex; align-items: center; gap: 12px; color: var(--text-2); font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; }
+.auth-or::before, .auth-or::after { content: ''; flex: 1; border-top: 1px solid var(--separator, currentColor); opacity: 0.6; }
+.device-list { list-style: none; margin: 0; padding: 0; }
+.device-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--separator, rgba(127, 127, 127, 0.25)); }
+.device-list li:first-child { border-top: 0; }
+.device-list .btn-row { margin: 0; }

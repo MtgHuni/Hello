@@ -3,7 +3,8 @@ import { api, net, pending, setUser, forgetCache, isFlushing } from './api.js';
 import { h, errorState, toast, formDialog, actionSheet, openDialog, spinner, initials, applyTheme, toggleTheme, themeButton, THEME_KEY, noticeDialog } from './ui.js';
 import { icon, brandMark } from './icons.js';
 import { enhance } from './motion.js';
-import { renderLogin, renderSetup, renderForgot, renderReset } from './views/auth.js';
+import { renderLogin, renderSetup, renderForgot, renderReset, renderGoogleSignup } from './views/auth.js';
+import { renderMe } from './views/me.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderShifts, renderShiftDetail } from './views/shifts.js';
 import { renderAttendant, renderMyShifts } from './views/attendant.js';
@@ -67,8 +68,24 @@ const MAIL_NOTICE = {
   'lien-expire': ['Ce lien n’est plus valable.', 'error'],
 };
 let openMailsAfterLogin = false;
+// Back from Google (?google=…): signed in, linked, or why not.
+const GOOGLE_NOTICE = {
+  associe: ['Compte Google associé.'],
+  'deja-lie': ['Ce compte Google est déjà associé à un autre compte.', 'error'],
+  inactif: ['Ce compte est désactivé.', 'error'],
+  erreur: ['Connexion Google impossible.', 'error'],
+};
+let googleSignup = false;
 function mailNotice() {
-  const notice = new URLSearchParams(location.search).get('mail');
+  const params = new URLSearchParams(location.search);
+  const google = params.get('google');
+  if (google) {
+    history.replaceState(null, '', location.pathname + location.hash);
+    if (google === 'inscription') googleSignup = true;
+    else if (GOOGLE_NOTICE[google]) toast(...GOOGLE_NOTICE[google]);
+    return;
+  }
+  const notice = params.get('mail');
   if (!notice) return;
   history.replaceState(null, '', location.pathname + location.hash);
   if (notice === 'reglages') openMailsAfterLogin = true;
@@ -82,7 +99,12 @@ async function boot() {
   try {
     const setup = await api.get('/setup');
     flags.combos = setup.combosEnabled !== false;
+    flags.google = !!setup.google;
     if (setup.needsSetup) return renderSetup(root, boot);
+    if (googleSignup) {
+      googleSignup = false;
+      return renderGoogleSignup(root, setup.stationName, boot);
+    }
     // Links from a mail: a new password (#/mot-de-passe/<lien>), or ask for one.
     const [section, token] = location.hash.replace(/^#\/?/, '').split('/');
     if (section === 'mot-de-passe' && token) return renderReset(root, setup.stationName, token, boot);
@@ -121,19 +143,6 @@ async function logout() {
   boot();
 }
 
-async function changePassword() {
-  const ok = await formDialog({
-    title: 'Mot de passe',
-    grid: false,
-    fields: [
-      { name: 'current', label: 'Mot de passe actuel', type: 'password', required: true, autocomplete: 'current-password' },
-      { name: 'password', label: 'Nouveau mot de passe', type: 'password', required: true, autocomplete: 'new-password' },
-    ],
-    onSubmit: (d) => api.post('/auth/password', d),
-  });
-  if (ok) toast('Mot de passe modifié');
-}
-
 // Night mode by default (index.html sets it before any script); light when chosen on this device.
 try {
   applyTheme(localStorage.getItem(THEME_KEY));
@@ -160,8 +169,8 @@ async function myMails() {
 function accountMenu() {
   const actions = [
     { label: document.documentElement.dataset.theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode nuit', onClick: toggleTheme },
+    { label: 'Mon compte', onClick: () => navigate('compte') },
     { label: 'Mes mails', onClick: myMails },
-    { label: 'Changer le mot de passe', onClick: changePassword },
   ];
   actions.push({ label: 'Se déconnecter', destructive: true, onClick: logout });
   actionSheet({ title: `${state.user.name} · ${state.settings.stationName}`, actions });
@@ -317,7 +326,8 @@ async function route() {
   const [section = '', id, sub] = location.hash.replace(/^#\/?/, '').split('/');
   const role = state.user.role;
   const nav = NAV[role];
-  const entry = nav.find(([path]) => path === section) || nav[0];
+  // « Mon compte » (#/compte): every role, outside the navigation.
+  const entry = section === 'compte' ? ['compte', 'Mon compte', 'user', renderMe] : nav.find(([path]) => path === section) || nav[0];
   const detail = id ? DETAIL_ROUTES[role]?.[section] : null;
   const view = detail || entry[3];
 

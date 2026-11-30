@@ -42,14 +42,36 @@ function readCookie(req, name) {
   return null;
 }
 
+// « Mon compte → Appareils connectés »: the phone or computer and its browser, read from the user agent.
+function deviceLabel(ua = '') {
+  const os = [
+    [/iPhone/, 'iPhone'],
+    [/iPad/, 'iPad'],
+    [/Android/, 'Android'],
+    [/Windows/, 'Windows'],
+    [/Macintosh|Mac OS X/, 'Mac'],
+    [/Linux/, 'Linux'],
+  ].find(([re]) => re.test(ua))?.[1];
+  const browser = [
+    [/Edg\//, 'Edge'],
+    [/OPR\/|Opera/, 'Opera'],
+    [/SamsungBrowser/, 'Samsung Internet'],
+    [/CriOS|Chrome\//, 'Chrome'],
+    [/FxiOS|Firefox\//, 'Firefox'],
+    [/Safari\//, 'Safari'],
+  ].find(([re]) => re.test(ua))?.[1];
+  return [os, browser].filter(Boolean).join(' · ') || 'Appareil inconnu';
+}
+
 function startSession(db, req, res, userId) {
   const token = crypto.randomBytes(32).toString('base64url');
   const expires = new Date(Date.now() + SESSION_DAYS * 86400e3);
   db.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen, device) VALUES (?, ?, ?, datetime('now'), datetime('now'), ?)").run(
     sha256(token),
     userId,
     expires.toISOString().replace('T', ' ').slice(0, 19),
+    deviceLabel(String(req.headers['user-agent'] || '')).slice(0, 80),
   );
   res.cookie(COOKIE, token, {
     httpOnly: true,
@@ -75,12 +97,18 @@ function endSession(db, req, res) {
 // Attaches req.user when a valid session cookie is present.
 function loadUser(db) {
   const stmt = db.prepare(`
-    SELECT u.id, u.name, u.login, u.role, u.customer_id
+    SELECT u.id, u.name, u.login, u.role, u.customer_id, s.rowid AS session_id,
+      s.last_seen IS NULL OR s.last_seen < datetime('now', '-5 minutes') AS stale
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > datetime('now') AND u.active = 1`);
+  // When the device was last seen, written at most every 5 minutes.
+  const touch = db.prepare("UPDATE sessions SET last_seen = datetime('now') WHERE rowid = ?");
   return (req, res, next) => {
     const token = readCookie(req, COOKIE);
-    req.user = token ? stmt.get(sha256(token)) || null : null;
+    const row = token ? stmt.get(sha256(token)) || null : null;
+    if (row?.stale) touch.run(row.session_id);
+    if (row) delete row.stale;
+    req.user = row;
     // The owner (actionnaire) reads what the manager reads: on a read request they pass as a
     // manager; any other request keeps the owner role, which no write route accepts.
     if (req.user?.role === 'owner') req.user = { ...req.user, owner: true, role: READS.has(req.method) ? 'manager' : 'owner' };
@@ -143,4 +171,6 @@ module.exports = {
   requireAdmin,
   loginLimiter,
   readCookie,
+  deviceLabel,
+  sha256,
 };

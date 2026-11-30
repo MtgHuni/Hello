@@ -3,6 +3,7 @@ const { getSettings } = require('../db');
 const { seedTestData } = require('../seed');
 const { customerNamed } = require('./customers');
 const { aiEnabled, photosEnabled } = require('../claude');
+const google = require('../google');
 const { fail, num, str, transaction } = require('../util');
 const {
   hashPassword,
@@ -24,7 +25,7 @@ module.exports = function authRoutes(db, { mailer }) {
 
   router.get('/setup', (req, res) => {
     const { stationName, combosEnabled } = getSettings(db);
-    res.json({ needsSetup: managerCount() === 0, stationName, combosEnabled });
+    res.json({ needsSetup: managerCount() === 0, stationName, combosEnabled, google: google.enabled() });
   });
 
   // First launch: creates the admin account and a default station
@@ -129,7 +130,7 @@ module.exports = function authRoutes(db, { mailer }) {
   });
 
   router.get('/auth/me', requireRole(), (req, res) => {
-    const { owner, ...user } = req.user;
+    const { owner, session_id: _session, ...user } = req.user;
     const settings = getSettings(db);
     if (user.role !== 'customer') {
       settings.supplierNames = db.prepare('SELECT name FROM suppliers ORDER BY name COLLATE NOCASE').all().map((r) => r.name);
@@ -143,7 +144,8 @@ module.exports = function authRoutes(db, { mailer }) {
 
   router.post('/auth/password', requireRole(), async (req, res) => {
     const current = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
-    if (!(await verifyPassword(String(req.body?.current || ''), current.password_hash))) {
+    // An account opened with Google has no password yet: the first one needs no current one.
+    if (current.password_hash && !(await verifyPassword(String(req.body?.current || ''), current.password_hash))) {
       fail(400, 'Mot de passe actuel incorrect.');
     }
     const password = checkPasswordStrength(req.body?.password);

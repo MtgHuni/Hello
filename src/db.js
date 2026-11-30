@@ -525,6 +525,17 @@ CREATE TABLE IF NOT EXISTS mail_alerts_sent (
   PRIMARY KEY (user_id, key)
 );
 -- Devices each person signed in from (cookie « did »): a new one sends « Nouvelle connexion ».
+-- Sign-in with Google (version 37): one row per account linked to a user.
+CREATE TABLE IF NOT EXISTS user_identities (
+  provider   TEXT NOT NULL,
+  subject    TEXT NOT NULL,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  email      TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (provider, subject),
+  UNIQUE (user_id, provider)
+);
+
 CREATE TABLE IF NOT EXISTS known_devices (
   user_id     INTEGER NOT NULL REFERENCES users(id),
   device_hash TEXT NOT NULL,
@@ -641,10 +652,15 @@ const MIGRATIONS = [
   // The shift that received this one's change and francs (version 36, 2026-11-21): the next one, or the
   // shift open when its money was counted late (the next one already closed).
   ['shifts', 'change_to', 'INTEGER REFERENCES shifts(id)'],
+  // « Mon compte » (version 37): the devices signed in, and the team's own phone.
+  ['sessions', 'created_at', 'TEXT'],
+  ['sessions', 'last_seen', 'TEXT'],
+  ['sessions', 'device', 'TEXT'],
+  ['users', 'phone', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 36;
+const SCHEMA_VERSION = 37;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {

@@ -9,7 +9,7 @@ const MAX_ROWS = 200;
 
 // Tables Claude does not see: sign-in, mail plumbing, per-user screen preferences, its own log.
 const HIDDEN = new Set([
-  'sessions', 'mail_tokens', 'known_devices', 'mail_log', 'mail_prefs', 'customer_mail_prefs', 'mail_jobs', 'mail_cursors',
+  'sessions', 'user_identities', 'mail_tokens', 'known_devices', 'mail_log', 'mail_prefs', 'customer_mail_prefs', 'mail_jobs', 'mail_cursors',
   'mail_alerts_sent', 'alert_prefs', 'alert_hidden', 'checkpoint_seen', 'ai_questions', 'meter_photos',
 ]);
 const FORBIDDEN = new RegExp(`\\b(${[...HIDDEN, 'password_hash', 'token', 'token_hash', 'mail_secret', 'sqlite_master', 'sqlite_schema', 'pragma', 'attach', 'detach', 'load_extension', 'vacuum'].join('|')})\\b`, 'i');
