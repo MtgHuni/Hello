@@ -5,7 +5,6 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { FUNCTIONS, monthLabel, ofMonth, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
-const { syncDeductions, keptFor } = require('../deductions');
 
 const manager = requireRole('manager');
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -46,14 +45,12 @@ module.exports = function staffRoutes(db, { mailer }) {
   }
 
   router.get('/staff', manager, (req, res) => {
-    syncDeductions(db);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const first = db.prepare('SELECT MIN(pay_from) AS m FROM staff').get().m;
     res.json({ ...payroll(db, month), firstMonth: first && first < currentMonth(db) ? first : currentMonth(db) });
   });
 
   router.get('/staff/:id', manager, (req, res) => {
-    syncDeductions(db);
     const staff = staffRow(req.params.id);
     const months = sheetsOf(db, staff, currentMonth(db)).reverse().map((m) => ({ ...m, activity: activityOf(db, staff, m.month) }));
     res.json({
@@ -64,7 +61,6 @@ module.exports = function staffRoutes(db, { mailer }) {
   });
 
   router.get('/staff/:id/payslip.pdf', manager, (req, res) => {
-    syncDeductions(db);
     const staff = staffRow(req.params.id);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const pdf = payslipPdf({ staff, sheet: sheetOf(db, staff, month), activity: activityOf(db, staff, month), stationName: getSettings(db).stationName });
@@ -186,9 +182,7 @@ module.exports = function staffRoutes(db, { mailer }) {
     res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date: today(), amount: amountParam(b.amount), source }));
   });
 
-  // ---------- Deductions (src/deductions.js) ----------
-
-  // The agent who granted a credit (admin): the deductions follow at once.
+  // The agent who granted a credit (admin): shown with their month's activity.
   router.put('/staff/credits/:saleId', manager, requireAdmin, (req, res) => {
     const sale = db.prepare("SELECT s.*, c.name AS customer_name FROM sales s JOIN customers c ON c.id = s.customer_id WHERE s.id = ? AND s.kind = 'credit'").get(req.params.saleId);
     if (!sale) fail(404, 'Crédit introuvable.');
@@ -198,65 +192,7 @@ module.exports = function staffRoutes(db, { mailer }) {
       const name = staffId ? staffRow(staffId).name : 'l’agent de son compte';
       audit(db, req, { category: 'agents', action: 'credit_agent', entity: 'sales', id: sale.id, summary: `Crédit de ${sale.customer_name} (${money(sale.amount)}) accordé par ${name}`, before: { staff_id: sale.staff_id } });
     });
-    syncDeductions(db);
     res.json({ sale_id: sale.id, staff_id: staffId });
-  });
-
-  // An expense kept from an agent's pay (from one agent at a time, whoever entered it; once forgiven to
-  // an agent, it may be kept from another one).
-  router.post('/staff/:id/deductions', manager, (req, res) => {
-    const staff = staffRow(req.params.id);
-    const expense = db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(req.body?.expenseId));
-    if (!expense) fail(404, 'Dépense introuvable.');
-    if (expense.staff_id) fail(400, 'Une avance ou un salaire ne se retient pas.');
-    const other = db
-      .prepare(
-        `SELECT st.name FROM staff_deductions d JOIN staff st ON st.id = d.staff_id WHERE d.expense_id = ? AND d.source_at = ?
-         GROUP BY d.staff_id HAVING SUM(d.amount) > 0.001 AND MAX(d.reason = 'pardon') = 0`,
-      )
-      .get(expense.id, expense.created_at);
-    if (other) fail(409, `Cette dépense est déjà retenue sur le salaire de ${other.name}.`);
-    if (keptFor(db, staff.id, { expenseId: expense.id }).forgiven) fail(409, `Cette dépense est déjà pardonnée à ${staff.name}.`);
-    const id = transaction(db, () => {
-      const id = Number(
-        db
-          .prepare("INSERT INTO staff_deductions (staff_id, expense_id, source_at, amount, reason, pay_month, user_id) VALUES (?, ?, ?, ?, 'retenue', ?, ?)")
-          .run(staff.id, expense.id, expense.created_at, expense.amount, currentMonth(db), req.user.id).lastInsertRowid,
-      );
-      audit(db, req, { category: 'agents', action: 'staff_deduction', entity: 'expenses', id: expense.id, summary: `Dépense retenue sur le salaire de ${staff.name} : ${expense.description}, ${money(expense.amount)}` });
-      return id;
-    });
-    res.status(201).json(db.prepare('SELECT * FROM staff_deductions WHERE id = ?').get(id));
-  });
-
-  // Forgiven: what is still kept is given back, and the source is never kept again from this agent.
-  router.post('/staff/:id/deductions/forgive', manager, (req, res) => {
-    const staff = staffRow(req.params.id);
-    const source = { saleId: Number(req.body?.saleId) || null, expenseId: Number(req.body?.expenseId) || null };
-    if (!source.saleId === !source.expenseId) fail(400, 'Choisissez la retenue à pardonner.');
-    syncDeductions(db);
-    const kept = keptFor(db, staff.id, source);
-    if (kept.forgiven) fail(409, 'Cette retenue est déjà pardonnée.');
-    if (kept.net < 0.005) fail(409, 'Plus rien n’est retenu pour cette ligne.');
-    transaction(db, () => {
-      db.prepare("INSERT INTO staff_deductions (staff_id, sale_id, expense_id, source_at, amount, reason, pay_month, user_id) VALUES (?, ?, ?, ?, ?, 'pardon', ?, ?)").run(
-        staff.id,
-        source.saleId,
-        source.expenseId,
-        kept.source_at,
-        round(-kept.net),
-        currentMonth(db),
-        req.user.id,
-      );
-      audit(db, req, {
-        category: 'agents',
-        action: 'staff_deduction_forgiven',
-        entity: source.saleId ? 'sales' : 'expenses',
-        id: source.saleId || source.expenseId,
-        summary: `Retenue pardonnée à ${staff.name} : ${money(kept.net)} (${source.saleId ? `crédit n°${source.saleId}` : `dépense n°${source.expenseId}`})`,
-      });
-    });
-    res.json({ forgiven: kept.net });
   });
 
   // An amount entered wrongly, corrected from the agent's record; paid with a closed shift's money,
