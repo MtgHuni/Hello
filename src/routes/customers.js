@@ -24,6 +24,32 @@ function checkName(db, name, exceptId) {
   if (other) fail(409, other.active ? `Un client s’appelle déjà « ${other.name} ».` : `Un client désactivé s’appelle déjà « ${other.name} ».`, 'duplicate');
 }
 
+// One record moved into another and removed: its operations, login, mails, own prices and rent; the
+// contact fields the other lacks. `from` and `into` are customer rows. Inside a transaction.
+function mergeCustomers(db, from, into) {
+  for (const t of [...OPERATIONS, 'mail_log', 'users']) db.prepare(`UPDATE ${t} SET customer_id = ? WHERE customer_id = ?`).run(into.id, from.id);
+  db.prepare('DELETE FROM customer_mail_prefs WHERE customer_id = ?').run(from.id);
+  // Own prices: those the right record lacks come from the one removed.
+  db.prepare('INSERT OR IGNORE INTO customer_price_deltas (customer_id, product_id, delta, user_id, updated_at) SELECT ?, product_id, delta, user_id, updated_at FROM customer_price_deltas WHERE customer_id = ?').run(into.id, from.id);
+  db.prepare('DELETE FROM customer_price_deltas WHERE customer_id = ?').run(from.id);
+  db.prepare('DELETE FROM mail_tokens WHERE customer_id = ?').run(from.id);
+  // The landlord's rent follows their record.
+  db.prepare('INSERT OR IGNORE INTO rents (customer_id, from_month, amount) SELECT ?, from_month, amount FROM rents WHERE customer_id = ?').run(into.id, from.id);
+  db.prepare('DELETE FROM rents WHERE customer_id = ?').run(from.id);
+  db.prepare("UPDATE settings SET value = ? WHERE key = 'rent_landlord' AND value = ?").run(String(into.id), String(from.id));
+  // What the right record lacks is taken from the one removed.
+  const empty = (v) => v == null || v === '';
+  db.prepare('UPDATE customers SET phone = ?, plate = ?, address = ? WHERE id = ?').run(
+    empty(into.phone) ? from.phone : into.phone,
+    empty(into.plate) ? from.plate : into.plate,
+    empty(into.address) ? from.address : into.address,
+    into.id,
+  );
+  if (empty(into.email) && !empty(from.email)) db.prepare('UPDATE customers SET email = ?, email_verified_at = ? WHERE id = ?').run(from.email, from.email_verified_at, into.id);
+  db.prepare('DELETE FROM customers WHERE id = ?').run(from.id);
+  refreshCustomer(db, into.id);
+}
+
 // What a customer record holds: removing it moves these to another customer, or needs none.
 const OPERATIONS = ['sales', 'payments', 'old_debts', 'purchase_requests'];
 const operationsSql = (id) => OPERATIONS.map((t) => `(SELECT COUNT(*) FROM ${t} WHERE customer_id = ${id})`).join(' + ');
@@ -475,23 +501,7 @@ function customerRoutes(db, { mailer } = {}) {
     if (!into || into.id === from.id) fail(400, 'Choisissez un autre client.');
     if (from.login && into.login) fail(409, `${from.name} et ${into.name} ont chacun un accès client.`, 'both_logins');
     transaction(db, () => {
-      for (const t of [...OPERATIONS, 'mail_log', 'users']) db.prepare(`UPDATE ${t} SET customer_id = ? WHERE customer_id = ?`).run(into.id, from.id);
-      db.prepare('DELETE FROM customer_mail_prefs WHERE customer_id = ?').run(from.id);
-      // Own prices: those the right record lacks come from the one removed.
-      db.prepare('INSERT OR IGNORE INTO customer_price_deltas (customer_id, product_id, delta, user_id, updated_at) SELECT ?, product_id, delta, user_id, updated_at FROM customer_price_deltas WHERE customer_id = ?').run(into.id, from.id);
-      db.prepare('DELETE FROM customer_price_deltas WHERE customer_id = ?').run(from.id);
-      db.prepare('DELETE FROM mail_tokens WHERE customer_id = ?').run(from.id);
-      // What the right record lacks is taken from the one removed.
-      const empty = (v) => v == null || v === '';
-      db.prepare('UPDATE customers SET phone = ?, plate = ?, address = ? WHERE id = ?').run(
-        empty(into.phone) ? from.phone : into.phone,
-        empty(into.plate) ? from.plate : into.plate,
-        empty(into.address) ? from.address : into.address,
-        into.id,
-      );
-      if (empty(into.email) && !empty(from.email)) db.prepare('UPDATE customers SET email = ?, email_verified_at = ? WHERE id = ?').run(from.email, from.email_verified_at, into.id);
-      db.prepare('DELETE FROM customers WHERE id = ?').run(from.id);
-      refreshCustomer(db, into.id);
+      mergeCustomers(db, from, into);
       audit(db, req, {
         category: 'clients',
         action: 'customer_merged',
@@ -540,3 +550,4 @@ function customerRoutes(db, { mailer } = {}) {
 module.exports = customerRoutes;
 module.exports.customerBalance = customerBalance;
 module.exports.customerNamed = customerNamed;
+module.exports.mergeCustomers = mergeCustomers;
