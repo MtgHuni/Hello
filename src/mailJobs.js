@@ -19,6 +19,7 @@ const { userAlerts } = require('./alerts');
 const { firstName } = require('./mailer');
 const { aiEnabled } = require('./claude');
 const { periodComment } = require('./reportComment');
+const { syncRefunds } = require('./deductions');
 
 const TZ = 'Africa/Lubumbashi';
 const BACKUP_MAX = 25 * 1024 * 1024; // Resend takes 40 MB per mail, attachments included
@@ -486,6 +487,7 @@ function createMailJobs(db, mailer) {
     if (t.hour >= 22 && t.weekday === 'Sun' && once(`sauvegarde:${t.date}`)) run('sauvegarde', () => backup(t.date));
     run('nettoyage', () => db.exec("DELETE FROM mail_tokens WHERE expires_at < datetime('now', '-2 days')"));
     run('photos', () => mailer.services.cleanPhotos?.()); // meter photos older than a week
+    run('remboursements', () => syncRefunds(db, t.date.slice(0, 7))); // customers paying credits their agent covered
   }
 
   let timer = null;

@@ -8,6 +8,7 @@ const { receiptPdf, receiptLink, receiptSigned } = require('../receipt');
 const { getSettings, syncCreditLimits } = require('../db');
 const { balanceSql, refreshCustomer, subscriberDues, creditAllocation, unpaidCredits } = require('../loyalty');
 const { customerPriceList, price3 } = require('../prices');
+const { coveredSales } = require('../deductions');
 
 const manager = requireRole('manager');
 const frNum = (n, digits = 2) => n.toLocaleString('fr-FR', { maximumFractionDigits: digits });
@@ -83,6 +84,7 @@ function customerRoutes(db, { mailer } = {}) {
         .get(id, from, id, from, id, from).v;
     }
 
+    const covered = coveredSales(db, id);
     const movements = [
       ...sales.map((s) => ({
         date: s.created_at,
@@ -91,7 +93,7 @@ function customerRoutes(db, { mailer } = {}) {
           s.kind === 'combo'
             ? `${s.product_name} — ${frNum(s.liters)} L échangés contre ${s.combos_used} combos`
             : `${s.product_name} — ${frNum(s.liters)} L à ${frNum(s.unit_price, 3)} $/L${s.plate ? ` (${s.plate})` : ''} — ${
-                s.kind === 'credit' && customer.internal ? 'interne, sans paiement' : s.kind === 'credit' ? `à crédit${s.over_limit === 2 ? ' (accordé malgré un crédit en cours)' : s.over_limit ? ' (accordé malgré le retard)' : ''}${s.points_due && !s.points ? ', combos à l’encaissement' : ''}` : 'payé'
+                s.kind === 'credit' && customer.internal ? 'interne, sans paiement' : s.kind === 'credit' && covered.has(s.id) ? `à crédit, couvert par retenue · ${covered.get(s.id)}` : s.kind === 'credit' ? `à crédit${s.over_limit === 2 ? ' (accordé malgré un crédit en cours)' : s.over_limit ? ' (accordé malgré le retard)' : ''}${s.points_due && !s.points ? ', combos à l’encaissement' : ''}` : 'payé'
               }`,
         liters: s.liters,
         points: s.points,

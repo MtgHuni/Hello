@@ -46,8 +46,9 @@ function payslipPdf({ staff, sheet, activity, stationName, now }) {
     report.section('Retenues');
     report.table(
       [{ label: 'Retenue', width: 3 }, { label: 'Crédit', width: 1 }, { label: 'Montant', align: 'right', width: 1 }],
-      // Settled: the salary of the month was paid, the customer's credit is paid by the agent.
-      sheet.deductions.map((d) => [deductionLabel(d, fmt.date), d.payment_id ? 'Réglé' : 'À régler', fmt.money(d.amount)]),
+      // Settled: the salary of the month was paid, the agent covered the credit; the customer paying it back
+      // gives the money back to the agent (+).
+      sheet.deductions.map((d) => [deductionLabel(d, fmt.date), d.refund_of ? 'Payé par le client' : d.covered_at ? 'Réglé' : 'À régler', d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(d.amount)]),
       { totals: sheet.deductions.length > 1 ? [['Total', '', fmt.money(sheet.deducted)]] : [] },
     );
   }

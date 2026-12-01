@@ -2955,23 +2955,28 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.deepStrictEqual(rec.toDecide.map((c) => c.id), [a]);
 
-  // The salary paid: the credits kept are paid by the agent (« retenue sur salaire »), no money in the cash book.
+  // The salary paid: the credits kept are covered for the station; the customer still owes them.
   const cashBefore = (await admin('GET', '/api/cashbook')).data;
   const owedBefore = (await customer(client)).balance;
+  const receivableBefore = (await admin('GET', '/api/dashboard')).data.receivables;
+  const { coveredOutstanding } = require('../src/deductions');
   const pay = await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 10, source: 'espèces' });
   assert.strictEqual(pay.status, 201, JSON.stringify(pay.data));
-  const settled = db.prepare("SELECT amount, method FROM payments WHERE customer_id = ? AND method = 'retenue sur salaire' ORDER BY id").all(client);
-  assert.deepStrictEqual(settled.map((x) => x.amount).sort((x, y) => x - y), [12, 40]);
-  assert.strictEqual(round2((await customer(client)).balance), round2(owedBefore - 52));
+  assert.strictEqual(db.prepare("SELECT COUNT(*) AS n FROM payments WHERE customer_id = ? AND method = 'retenue sur salaire'").get(client).n, 0);
+  assert.strictEqual(round2((await customer(client)).balance), round2(owedBefore), 'le client doit toujours');
+  const dashAfter = (await admin('GET', '/api/dashboard')).data.receivables;
+  assert.strictEqual(round2(dashAfter), round2(receivableBefore - 52), 'plus à récupérer par la station');
+  assert.strictEqual(coveredOutstanding(db), 52);
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
-  assert.ok(rec.months[0].deductions.every((d) => d.payment_id));
+  assert.ok(rec.months[0].deductions.every((d) => d.covered_at));
   assert.match((await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1'), /\(R\\351gl\\351\)/);
+  assert.ok((await customer(client)).movements.some((m) => /couvert par retenue · Agent Retenue/.test(m.label)));
   const cashAfter = (await admin('GET', '/api/cashbook')).data;
   assert.strictEqual(round2(cashAfter.balances.cash.balance), round2(cashBefore.balances.cash.balance - 10), 'seul le salaire sort de la caisse');
-  // A settled deduction removed: its payment goes too.
+  // A covered deduction removed before the customer paid: the credit is the station's again.
   const twelve = rec.months[0].deductions.find((d) => d.amount === 12);
   assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/deductions/${twelve.id}`)).status, 204);
-  assert.strictEqual(db.prepare("SELECT COUNT(*) AS n FROM payments WHERE customer_id = ? AND method = 'retenue sur salaire'").get(client).n, 1);
+  assert.strictEqual(coveredOutstanding(db), 40);
 
   // A subscriber's credit is never kept from an agent.
   const sub = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('account', 'Abonné de l’agent')").run().lastInsertRowid);
@@ -2999,6 +3004,21 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.strictEqual((await admin('POST', `/api/shifts/${open.id}/expenses`, { category: 'Avance à un agent', amount: 8, description: 'Sans agent' })).status, 400);
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].advanced, 38);
+  // The customer pays: what the agent covered goes back to them, on this month's pay.
+  const deductedBefore = rec.months[0].deducted;
+  assert.strictEqual((await admin('POST', `/api/customers/${client}/payments`, { amount: 100, method: 'espèces' })).status, 201);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  const refund = rec.months[0].deductions.find((d) => d.refund_of);
+  assert.ok(refund, 'remboursement à l’agent');
+  assert.strictEqual(refund.amount, -40);
+  assert.strictEqual(rec.months[0].deducted, round2(deductedBefore - 40));
+  assert.strictEqual(coveredOutstanding(db), 0);
+  // Read again: nothing written twice; the deduction paid back no longer removable.
+  assert.strictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.months[0].deductions.filter((d) => d.refund_of).length, 1);
+  const forty = rec.months[0].deductions.find((d) => d.amount === 40);
+  assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/deductions/${forty.id}`)).status, 409);
+  assert.match((await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1'), /\(Pay\\351 par le client\)/);
+
   // The payslip shows each advance with its reason.
   const slipAdv = (await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1');
   assert.match(slipAdv, /\(Motif\)/);
@@ -3020,4 +3040,28 @@ test('crédit : « Accordé par » l’agent choisi, sinon celui du compte qui l
   // Required: without « Accordé par », refused.
   const missing = await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: reading.product_id, payment: 'credit', liters: 2, grantCredit: true, noAgent: true });
   assert.strictEqual(missing.data.code, 'granted_by');
+});
+
+test('migration 42 : une retenue réglée ne laisse plus de règlement au client, le crédit est couvert', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { openDb, SCHEMA_VERSION } = require('../src/db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'station-v42-'));
+  const file = path.join(dir, 'old.db');
+  let old = openDb(file);
+  const st = Number(old.prepare("INSERT INTO staff (name, function, hired_on, pay_from) VALUES ('A', 'Pompiste', '2026-01-01', '2026-01')").run().lastInsertRowid);
+  const c = Number(old.prepare("INSERT INTO customers (type, name) VALUES ('individual', 'C')").run().lastInsertRowid);
+  const p = Number(old.prepare("INSERT INTO payments (customer_id, amount, method) VALUES (?, 7, 'retenue sur salaire')").run(c).lastInsertRowid);
+  old.prepare("INSERT INTO staff_deductions (staff_id, sale_id, source_at, amount, reason, pay_month, manual, payment_id) VALUES (?, 1, '2026-01-01 00:00:00', 7, 'retenue', '2026-01', 1, ?)").run(st, p);
+  old.exec('PRAGMA user_version = 41');
+  old.close();
+  old = openDb(file);
+  assert.strictEqual(old.prepare('SELECT COUNT(*) AS n FROM payments').get().n, 0);
+  const d = old.prepare('SELECT covered_at, payment_id FROM staff_deductions').get();
+  assert.ok(d.covered_at);
+  assert.strictEqual(d.payment_id, null);
+  assert.strictEqual(old.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  old.close();
+  fs.rmSync(dir, { recursive: true, force: true });
 });
