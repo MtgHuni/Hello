@@ -3103,4 +3103,11 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].month, next, 'le mois suivant se voit déjà');
   assert.strictEqual(rec.months[0].deducted, 6);
+  // Put on the paid month before it was refused: never kept there, it goes to the month still open.
+  const sale2 = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 2, 1.5, 3, ?, datetime('now', '-4 days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
+  const at2 = db.prepare('SELECT created_at FROM sales WHERE id = ?').get(sale2).created_at;
+  db.prepare("INSERT INTO staff_deductions (staff_id, sale_id, source_at, amount, reason, pay_month, manual) VALUES (?, ?, ?, 3, 'retenue', ?, 1)").run(agent.id, sale2, at2, month);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.strictEqual(rec.months[0].deducted, 9);
+  assert.strictEqual(rec.months.find((x) => x.month === month).deducted, 0);
 });
