@@ -2908,10 +2908,17 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   st = (await admin('DELETE', `/api/rent/lines/${month}?month=${month}`)).data;
   assert.deepStrictEqual(st.rents, []);
 
+  // The landlord's record picked from the customers, whatever the name typed.
+  const picked = Number(db.prepare("INSERT INTO customers (type, name, phone) VALUES ('individual', 'Mzee Bahati', '0822223333')").run().lastInsertRowid);
+  st = (await admin('PUT', '/api/rent/landlord', { customerId: picked, name: 'Mzee Bahati', link: true, month })).data;
+  assert.strictEqual(st.landlord.id, picked);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM customers WHERE id = ?').get(existing).n, 0, 'l’ancienne fiche du propriétaire est fusionnée');
+  const existingNow = picked;
+
   // The whole landlord removed: with fuel taken, their record stays (« Interne »); without anything, it goes.
   st = (await admin('DELETE', `/api/rent/landlord?month=${month}`)).data;
   assert.deepStrictEqual([st.landlord, st.kept], [null, true]);
-  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM old_debts WHERE customer_id = ?').get(existing).n, 0);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM old_debts WHERE customer_id = ?').get(existingNow).n, 0);
   const alone = (await admin('PUT', '/api/rent/landlord', { name: 'Bailleur Seul', month })).data.landlord;
   st = (await admin('DELETE', `/api/rent/landlord?month=${month}`)).data;
   assert.deepStrictEqual([st.landlord, st.kept], [null, false]);

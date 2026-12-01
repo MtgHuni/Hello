@@ -47,22 +47,26 @@ export async function renderRent(page) {
 
   async function landlordDialog(c) {
     const list = await api.get('/customers').catch(() => []);
-    const customers = (Array.isArray(list) ? list : list.customers || []).filter((x) => x.id !== c?.id).map((x) => x.name);
-    // The customers' names offered under « Nom »: the landlord may already be one of them.
-    document.getElementById('landlord-customers')?.remove();
-    document.body.append(h('datalist', { id: 'landlord-customers' }, customers.map((name) => h('option', { value: name }))));
+    const customers = (Array.isArray(list) ? list : list.customers || []).filter((x) => x.id !== c?.id);
+    // The landlord may already be a customer: their record is picked here; its details fill the form.
+    const fill = (e) => {
+      const picked = customers.find((x) => String(x.id) === e.target.value);
+      const form = e.target.form;
+      for (const k of ['name', 'phone', 'email', 'address']) form.elements[k].value = picked ? picked[k] ?? '' : c?.[k] ?? '';
+    };
     const ok = await formDialog({
       title: 'Propriétaire',
       grid: false,
       fields: [
-        { name: 'name', label: 'Nom', value: c?.name, required: true, autocomplete: 'off', list: 'landlord-customers' },
+        { name: 'customerId', label: 'Fiche client', type: 'select', value: '', options: [['', c ? c.name : 'Nouvelle fiche'], ...customers.map((x) => [x.id, x.name])], onInput: fill },
+        { name: 'name', label: 'Nom', value: c?.name, required: true, autocomplete: 'off' },
         { name: 'phone', label: 'Téléphone', type: 'tel', value: c?.phone, inputmode: 'tel' },
         { name: 'email', label: 'Adresse e-mail', type: 'email', value: c?.email, inputmode: 'email' },
         { name: 'address', label: 'Adresse', value: c?.address },
       ],
       onSubmit: async (d) => {
         try {
-          return await api.put('/rent/landlord', { ...d, month });
+          return await api.put('/rent/landlord', { ...d, customerId: d.customerId ? Number(d.customerId) : null, link: !!d.customerId, month });
         } catch (err) {
           // Already a customer: linked to that record once confirmed.
           if (err.code !== 'landlord_link') throw err;
