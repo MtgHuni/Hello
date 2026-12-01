@@ -6,6 +6,7 @@ import { shrink } from '../photo.js';
 // cash paid with its voucher (« bon de sortie »), what remains; the month's sheet as a PDF.
 const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const thisMonth = () => todayISO().slice(0, 7);
 const line = (label, value, cls = '') => h('div', { class: `summary-line ${cls}` }, h('span', {}, label), h('span', { class: 'num' }, value));
 
@@ -214,7 +215,7 @@ export async function renderRent(page) {
     }
   }
 
-  function draw({ landlord: c, rents, sheet, before }) {
+  function draw({ landlord: c, rents, sheet, before, fuel = [] }) {
     if (!c) {
       return setContent(page, pageHeader('Loyer'), card(h('div', { class: 'empty' }, 'Aucun propriétaire.'), buttonRow([adminEdit(button('Ajouter le propriétaire', () => landlordDialog(null), { iconName: 'plus' }))])));
     }
@@ -300,20 +301,27 @@ export async function renderRent(page) {
               : h('div', { class: 'empty' }, 'Aucun versement ce mois.'),
           )
         : null,
-      sheet
-        ? card(
-            cardHeader('Carburant pris'),
-            sheet.fuel.length
-              ? h(
+      // Every fuel taken, by month (the month shown open), each line to its shift.
+      card(
+        cardHeader('Carburant pris', fuel.length ? fmt.money(fuel.reduce((t, f) => t + f.amount, 0)) : null),
+        fuel.length
+          ? [...new Set(fuel.map((f) => f.month))].map((m) => {
+              const rows = fuel.filter((f) => f.month === m);
+              return h(
+                'details',
+                { class: 'report-ops', open: m === month },
+                h('summary', {}, `${capitalize(monthName(m))} (${rows.length}) · ${fmt.money(rows.reduce((t, f) => t + f.amount, 0))}`),
+                h(
                   'ul',
                   { class: 'device-list' },
-                  sheet.fuel.map((f) =>
+                  rows.map((f) =>
                     h('li', f.shift_id ? { class: 'clickable', tabIndex: 0, role: 'link', onclick: () => (location.hash = `#/postes/${f.shift_id}`), onkeydown: (k) => k.key === 'Enter' && (location.hash = `#/postes/${f.shift_id}`) } : {}, h('div', {}, h('strong', {}, `${f.product_name} · ${fmt.liters(f.liters)}`), h('div', { class: 'muted' }, `${fmt.dateTime(f.created_at)} · ${fmt.price(f.unit_price)}`)), h('span', { class: 'num' }, fmt.money(f.amount))),
                   ),
-                )
-              : h('div', { class: 'empty' }, 'Aucun carburant pris ce mois.'),
-          )
-        : null,
+                ),
+              );
+            })
+          : h('div', { class: 'empty' }, 'Aucun carburant pris.'),
+      ),
       card(
         cardHeader('Carburant pris avant l’application', before.length ? fmt.money(beforeTotal) : null, edit(button('Ajouter', () => beforeDialog(), { variant: 'ghost', iconName: 'plus' }))),
         before.length

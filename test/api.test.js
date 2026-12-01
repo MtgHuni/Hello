@@ -2840,6 +2840,8 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   assert.strictEqual(r.net, 200);
   r = (await admin('GET', `/api/rent?month=${month}`)).data.sheet;
   assert.deepStrictEqual({ amount: r.amount, carried: r.carried, fuelTotal: r.fuelTotal, cashTotal: r.cashTotal, paid: r.paid, net: r.net }, { amount: 500, carried: 200, fuelTotal: 150, cashTotal: 400, paid: 550, net: 150 });
+  // Every fuel taken is listed, newest first, with its month.
+  assert.deepStrictEqual((await admin('GET', `/api/rent?month=${month}`)).data.fuel.map((f) => [f.month, f.amount]), [[month, 150], [prev, 300]]);
   // The landlord owes nothing: their fuel is never a debt.
   assert.strictEqual((await customer(bailleur.id)).customer?.balance ?? 0, 0);
 
