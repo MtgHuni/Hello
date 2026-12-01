@@ -2108,3 +2108,7 @@ input.switch:checked::before { transform: translateX(22px); background: var(--bg
 .device-list .btn-row { margin: 0; }
 .voucher-pick .btn { width: 100%; }
 .voucher-thumb { display: block; max-width: 100%; max-height: 220px; object-fit: contain; border: 2px solid var(--separator); }
+.decide-list { list-style: none; margin: 0; padding: 0; }
+.decide-list li { padding: 8px 0 14px; border-top: 1px solid var(--separator); }
+.decide-list li:first-child { border-top: 0; }
+.decide-list .btn-row { margin-top: 6px; }

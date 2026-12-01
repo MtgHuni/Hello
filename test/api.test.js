@@ -1988,7 +1988,7 @@ test('agents : fiches par l’administrateur, lues par le gérant et l’actionn
   // His record shows, month by month, the credits he granted and the expenses he entered.
   const activity = (await gerant('GET', `/api/staff/${paul.data.id}`)).data.months.find((m) => m.month === M).activity;
   const inMonth = `strftime('%Y-%m', created_at, 'localtime') = '${M}'`;
-  const credits = db.prepare(`SELECT id, amount FROM sales WHERE user_id = ? AND (kind = 'credit' OR settled_ref IS NOT NULL) AND staff_id IS NULL AND ${inMonth} ORDER BY created_at, id`).all(paulUser.id);
+  const credits = db.prepare(`SELECT id, amount FROM sales WHERE staff_id = ? AND (kind = 'credit' OR settled_ref IS NOT NULL) AND ${inMonth} ORDER BY created_at, id`).all(paul.data.id);
   assert.ok(credits.length > 0);
   assert.deepStrictEqual(activity.credits.map((c) => c.id), credits.map((c) => c.id));
   assert.strictEqual(activity.creditTotal, round2(credits.reduce((t, c) => t + c.amount, 0)));
@@ -2901,7 +2901,7 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   const client = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('individual', 'Client de l’agent')").run().lastInsertRowid);
   const shift = db.prepare('SELECT id FROM shifts ORDER BY id LIMIT 1').get();
   const nozzle = db.prepare('SELECT n.id, t.product_id FROM nozzles n JOIN tanks t ON t.id = n.tank_id LIMIT 1').get();
-  const sale = Number(db.prepare("INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id) VALUES (?, ?, ?, ?, 'credit', 40, 1.5, 60, ?)").run(shift.id, client, nozzle.id, nozzle.product_id, user).lastInsertRowid);
+  const sale = Number(db.prepare("INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id) VALUES (?, ?, ?, ?, 'credit', 40, 1.5, 60, ?, ?)").run(shift.id, client, nozzle.id, nozzle.product_id, user, agent.id).lastInsertRowid);
   const expense = Number(db.prepare("INSERT INTO expenses (expense_date, category, amount, description, method, user_id) VALUES (date('now', 'localtime'), 'Divers', 25, 'Carton perdu', 'espèces', ?)").run(user).lastInsertRowid);
 
   // Nothing is kept by itself.
@@ -2932,4 +2932,31 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   // The automatic rows of before never count.
   db.prepare("INSERT INTO staff_deductions (staff_id, sale_id, amount, reason, pay_month) VALUES (?, ?, 99, 'retenue', ?)").run(agent.id, sale, month);
   assert.strictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.months[0].deducted, 40);
+
+  // Credits over a month old granted by the agent: to decide, keep or not. A recent one is not listed.
+  const old = (days, amount, by = agent.id) =>
+    Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 10, 1.5, ?, ?, ?, datetime('now', '-${days} days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, amount, user, by).lastInsertRowid);
+  const a = old(40, 15);
+  const b = old(45, 12);
+  old(40, 9, null); // granted by nobody known: never on this agent's record
+  let rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.deepStrictEqual(rec.toDecide.map((c) => c.id).sort(), [a, b].sort());
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions/skip`, { saleId: a })).status, 201);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: b, amount: 12, month })).status, 201);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.deepStrictEqual(rec.toDecide, []);
+  assert.strictEqual(rec.months[0].deducted, 52);
+});
+
+test('crédit : « Accordé par » l’agent choisi, sinon celui du compte qui le saisit', async () => {
+  const me = (await gerant('GET', '/api/auth/me')).data;
+  assert.ok(Array.isArray(me.settings.agents) && me.settings.agents.length);
+  const shift = db.prepare("SELECT * FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
+  const reading = db.prepare('SELECT product_id FROM shift_readings WHERE shift_id = ? LIMIT 1').get(shift.id);
+  const customer = (await gerant('POST', '/api/customers/quick', { name: 'Client Accordé' })).data;
+  const agent = me.settings.agents[0];
+  const r = await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: reading.product_id, payment: 'credit', liters: 2, staffId: agent.id, grantCredit: true });
+  assert.strictEqual(r.status, 201, JSON.stringify(r.data));
+  assert.strictEqual(db.prepare('SELECT staff_id FROM sales WHERE id = ?').get(r.data.id).staff_id, agent.id);
+  assert.strictEqual((await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: reading.product_id, payment: 'credit', liters: 2, staffId: 99999, grantCredit: true })).status, 400);
 });

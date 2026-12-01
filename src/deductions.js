@@ -37,13 +37,15 @@ const keptOn = (db, { saleId = null, expenseId = null, at }) =>
 function deductionSources(db, staff) {
   const credits = db
     .prepare(
-      `SELECT s.id, s.created_at, s.amount, s.customer_id, c.name AS customer_name, p.name AS product_name, s.liters
+      `SELECT s.id, s.created_at, s.amount, s.customer_id, c.name AS customer_name, p.name AS product_name, s.liters,
+         date(s.created_at, 'localtime', '+1 month') < date('now', 'localtime') AS old,
+         EXISTS (SELECT 1 FROM deduction_skips k WHERE k.staff_id = ? AND k.sale_id = s.id AND k.source_at = s.created_at) AS skipped
        FROM sales s JOIN customers c ON c.id = s.customer_id JOIN products p ON p.id = s.product_id
        WHERE s.kind = 'credit' AND NOT c.internal
-         AND (s.staff_id = ? OR (s.staff_id IS NULL AND ? IS NOT NULL AND s.user_id = ?))
+         AND s.staff_id = ?
        ORDER BY s.created_at DESC, s.id DESC`,
     )
-    .all(staff.id, staff.user_id, staff.user_id);
+    .all(staff.id, staff.id);
   const unpaid = new Map();
   for (const customerId of new Set(credits.map((c) => c.customer_id))) {
     for (const item of creditAllocation(db, customerId)) if (!item.old) unpaid.set(item.id, item.unpaid);
@@ -63,7 +65,9 @@ function deductionSources(db, staff) {
         .map((e) => ({ ...e, left: round(e.amount - keptOn(db, { expenseId: e.id, at: e.created_at })) }))
         .filter((e) => e.left > 0.005)
     : [];
-  return { credits: creditRows, expenses };
+  // Over a month old, still owed, not kept nor set aside: the manager decides, keep or not.
+  const toDecide = creditRows.filter((c) => c.old && !c.skipped && c.left >= c.unpaid - 0.005);
+  return { credits: creditRows, expenses, toDecide };
 }
 
 // The source checked and what can still be kept on it.

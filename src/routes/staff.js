@@ -45,6 +45,9 @@ module.exports = function staffRoutes(db, { mailer }) {
     return user.id;
   }
 
+  // A login linked to an agent: the credits it entered with nobody named become theirs (« Accordé par »).
+  const grantedByLogin = (staffId, userId) => userId && db.prepare('UPDATE sales SET staff_id = ? WHERE staff_id IS NULL AND user_id = ?').run(staffId, userId);
+
   router.get('/staff', manager, (req, res) => {
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const first = db.prepare('SELECT MIN(pay_from) AS m FROM staff').get().m;
@@ -58,6 +61,8 @@ module.exports = function staffRoutes(db, { mailer }) {
       staff,
       salaries: db.prepare('SELECT from_month, amount FROM staff_salaries WHERE staff_id = ? ORDER BY from_month DESC').all(staff.id),
       months,
+      // Credits over a month old granted by the agent, still owed: keep them or not.
+      toDecide: deductionSources(db, staff).toDecide,
     });
   });
 
@@ -89,6 +94,7 @@ module.exports = function staffRoutes(db, { mailer }) {
           .run(name, phone, fn, hiredOn, leftOn, payFrom, userId).lastInsertRowid,
       );
       db.prepare('INSERT INTO staff_salaries (staff_id, from_month, amount) VALUES (?, ?, ?)').run(id, payFrom, salary);
+      grantedByLogin(id, userId);
       audit(db, req, { category: 'agents', action: 'staff_added', entity: 'staff', id, summary: `Agent ajouté : ${name} (${fn}, ${money(salary)} par mois dès ${monthLabel(payFrom)})` });
       return id;
     });
@@ -110,6 +116,7 @@ module.exports = function staffRoutes(db, { mailer }) {
     if (salary != null && salaryFrom < before.pay_from) fail(400, `Le salaire ne peut pas changer avant ${monthLabel(before.pay_from)}.`);
     transaction(db, () => {
       db.prepare('UPDATE staff SET name = ?, phone = ?, function = ?, hired_on = ?, left_on = ?, user_id = ? WHERE id = ?').run(name, phone, fn, hiredOn, leftOn, userId, before.id);
+      grantedByLogin(before.id, userId);
       const oldSalary = salary == null ? null : salaryOf(db, before, salaryFrom).base;
       if (salary != null) {
         db.prepare('INSERT INTO staff_salaries (staff_id, from_month, amount) VALUES (?, ?, ?) ON CONFLICT (staff_id, from_month) DO UPDATE SET amount = excluded.amount').run(before.id, salaryFrom, salary);
@@ -266,6 +273,15 @@ module.exports = function staffRoutes(db, { mailer }) {
       return Number(r.lastInsertRowid);
     });
     res.status(201).json({ id });
+  });
+
+  // A credit over a month old not kept from the agent: it leaves the list to decide.
+  router.post('/staff/:id/deductions/skip', manager, (req, res) => {
+    const staff = staffRow(req.params.id);
+    const source = checkSource(db, staff, { saleId: Number(req.body?.saleId) });
+    db.prepare('INSERT OR IGNORE INTO deduction_skips (staff_id, sale_id, source_at, user_id) VALUES (?, ?, ?, ?)').run(staff.id, source.id, source.created_at, req.user.id);
+    audit(db, req, { category: 'agents', action: 'staff_deduction_skipped', entity: 'staff', id: staff.id, summary: `Pas de retenue pour ${staff.name} : crédit de ${source.customer_name} (${money(source.left)})` });
+    res.status(201).json({ ok: true });
   });
 
   router.delete('/staff/:id/deductions/:deductionId', manager, (req, res) => {

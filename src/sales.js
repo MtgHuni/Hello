@@ -15,6 +15,16 @@ const money = (n) => `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, ma
 //   quantity: litres, or an amount in dollars converted at that price
 //   combos:  earned at once on a paid sale, once fully paid on a credit sale
 //   credit:  beyond the limit, or for a subscriber late on last month, needs grantCredit.
+// « Accordé par »: the agent chosen on the form (one still there), else the agent of the login entering it.
+function grantedBy(db, input) {
+  if (input.staffId) {
+    const st = db.prepare("SELECT id FROM staff WHERE id = ? AND (left_on IS NULL OR left_on >= date('now', 'localtime'))").get(Number(input.staffId));
+    if (!st) fail(400, 'Choisissez l’agent qui accorde le crédit.');
+    return st.id;
+  }
+  return input.userId ? db.prepare('SELECT id FROM staff WHERE user_id = ?').get(input.userId)?.id ?? null : null;
+}
+
 function createSale(db, shift, input) {
   // The same form sent twice (answer lost on a weak network): the first sale is returned.
   const ref = clientRef(input.clientRef);
@@ -85,10 +95,10 @@ function createSale(db, shift, input) {
     }
     const r = db
       .prepare(
-        `INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, points, points_due, combos_used, plate, over_limit, source, client_ref, user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, points, points_due, combos_used, plate, over_limit, source, client_ref, user_id, staff_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(shift.id, customer.id, reading.nozzle_id, reading.product_id, payment, liters, unitPrice, amount, payment === 'paid' ? pointsDue : 0, pointsDue, combosUsed, plate, overLimit, input.source || 'attendant', ref, input.userId ?? null);
+      .run(shift.id, customer.id, reading.nozzle_id, reading.product_id, payment, liters, unitPrice, amount, payment === 'paid' ? pointsDue : 0, pointsDue, combosUsed, plate, overLimit, input.source || 'attendant', ref, input.userId ?? null, grantedBy(db, input));
     refreshCustomer(db, customer.id);
     if (input.afterInsert) input.afterInsert(Number(r.lastInsertRowid));
     return r.lastInsertRowid;

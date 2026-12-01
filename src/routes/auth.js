@@ -134,6 +134,9 @@ module.exports = function authRoutes(db, { mailer }) {
     const settings = getSettings(db);
     if (user.role !== 'customer') {
       settings.supplierNames = db.prepare('SELECT name FROM suppliers ORDER BY name COLLATE NOCASE').all().map((r) => r.name);
+      // « Accordé par » on the credit form: the agents still there, the user's own first chosen.
+      settings.agents = db.prepare("SELECT id, name FROM staff WHERE left_on IS NULL OR left_on >= date('now', 'localtime') ORDER BY name COLLATE NOCASE").all();
+      settings.myAgent = db.prepare('SELECT id FROM staff WHERE user_id = ?').get(user.id)?.id ?? null;
       settings.ai = aiEnabled(); // Claude: the financial report
       settings.photos = photosEnabled(settings); // the photos read by Claude: meters, plates, the notebook
       // « Demander à l'appli »: the manager, the admin and the owner (passed as a manager here).
