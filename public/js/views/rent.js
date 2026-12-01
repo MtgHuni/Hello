@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, fmt, pageHeader, card, cardHeader, button, buttonRow, formDialog, confirmDialog, toast, setContent, todayISO, edit, adminEdit, shareButton } from '../ui.js';
+import { h, fmt, pageHeader, card, cardHeader, button, buttonRow, formDialog, confirmDialog, actionSheet, toast, setContent, todayISO, edit, adminEdit, shareButton, flags, canAdmin } from '../ui.js';
 import { shrink } from '../photo.js';
 
 // « Loyer »: the station's landlord, the monthly rent, what they took in fuel (at the pump price) and the
@@ -94,22 +94,91 @@ export async function renderRent(page) {
     }
   }
 
-  async function beforeDialog() {
+  async function beforeDialog(d = null) {
     const ok = await formDialog({
       title: 'Carburant pris avant l’application',
       grid: false,
       fields: [
-        { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
-        { name: 'note', label: 'Remarque', placeholder: 'Facultatif (ex. : janvier à octobre)' },
+        { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: d?.amount ?? '' },
+        { name: 'note', label: 'Remarque', placeholder: 'Facultatif (ex. : janvier à octobre)', value: d?.note ?? '' },
       ],
-      submitLabel: 'Ajouter',
-      onSubmit: (d) => api.post('/rent/before', { amount: Number(d.amount), note: d.note, month }),
+      submitLabel: d ? 'Enregistrer' : 'Ajouter',
+      onSubmit: (v) => (d ? api.put(`/rent/before/${d.id}`, { amount: Number(v.amount), note: v.note, month }) : api.post('/rent/before', { amount: Number(v.amount), note: v.note, month })),
     });
     if (ok) {
-      toast('Ajouté');
+      toast(d ? 'Enregistré' : 'Ajouté');
       draw(ok);
     }
   }
+
+  // A line touched: its actions (Modifier, Supprimer…), when there are any.
+  const touchable = (el, title, actions) => {
+    const list = actions.filter(Boolean);
+    if (!list.length) return el;
+    const open = () => actionSheet({ title, actions: list });
+    el.classList.add('clickable');
+    Object.assign(el, { tabIndex: 0, role: 'button', onclick: (e) => !e.target.closest('a,button') && open(), onkeydown: (k) => k.key === 'Enter' && open() });
+    return el;
+  };
+  const removeAction = (question, detail, run) => ({
+    label: 'Supprimer',
+    destructive: true,
+    onClick: async () => {
+      if (!(await confirmDialog(question, detail, { confirmLabel: 'Supprimer', danger: true }))) return;
+      try {
+        draw(await run());
+        toast('Supprimé');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    },
+  });
+
+  // A rent line corrected or removed (admin).
+  async function rentLineDialog(r) {
+    const ok = await formDialog({
+      title: 'Loyer',
+      grid: false,
+      fields: [
+        { name: 'amount', label: 'Loyer par mois ($)', type: 'number', step: '0.01', min: '0', required: true, value: r.amount },
+        { name: 'from', label: 'Dès le mois', type: 'month', required: true, value: r.from_month },
+      ],
+      onSubmit: (d) => api.put(`/rent/lines/${r.from_month}`, { amount: Number(d.amount), from: d.from, month }),
+    });
+    if (ok) {
+      toast('Loyer enregistré');
+      draw(ok);
+    }
+  }
+
+  // A cash payment of the rent corrected (amount, date) or removed; one paid with a shift's money is corrected there.
+  async function cashDialog(e) {
+    const ok = await formDialog({
+      title: 'Espèces versées',
+      grid: false,
+      fields: [
+        { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: e.amount },
+        { name: 'date', label: 'Date', type: 'date', required: true, value: e.expense_date },
+      ],
+      onSubmit: (d) => api.put(`/expenses/${e.id}`, { amount: Number(d.amount), expenseDate: d.date }),
+    });
+    if (ok) {
+      toast('Enregistré');
+      load();
+    }
+  }
+  const cashActions = (e) =>
+    flags.readonly
+      ? []
+      : e.shift_id
+        ? [{ label: 'Voir le poste', onClick: () => (location.hash = `#/postes/${e.shift_id}`) }]
+        : [
+            { label: 'Modifier', onClick: () => cashDialog(e) },
+            removeAction('Supprimer ce versement ?', fmt.money(e.amount), async () => {
+              await api.del(`/expenses/${e.id}`);
+              return api.get(`/rent?month=${month}`);
+            }),
+          ];
 
   // Paying the rent: the amount, where the money comes from, and the photo of the voucher (required).
   async function payDialog(sheet) {
@@ -168,7 +237,12 @@ export async function renderRent(page) {
         cardHeader('Loyer', null, adminEdit(button(rents.length ? 'Modifier' : 'Définir le loyer', () => rentDialog(rents), { variant: 'ghost' }))),
         rents.length
           ? [
-              rents.map((r) => line(`Dès ${monthName(r.from_month)}`, `${fmt.money(r.amount)} par mois`)),
+              rents.map((r) =>
+                touchable(line(`Dès ${monthName(r.from_month)}`, `${fmt.money(r.amount)} par mois`), `Loyer dès ${monthName(r.from_month)}`, canAdmin() ? [
+                  { label: 'Modifier', onClick: () => rentLineDialog(r) },
+                  removeAction('Supprimer ce loyer ?', `Dès ${monthName(r.from_month)} · ${fmt.money(r.amount)}`, () => api.del(`/rent/lines/${r.from_month}?month=${month}`)),
+                ] : []),
+              ),
               h('div', { class: 'row no-print', style: 'margin:12px 0' }, pick),
               sheet
                 ? [
@@ -194,14 +268,14 @@ export async function renderRent(page) {
                   'ul',
                   { class: 'device-list' },
                   sheet.cash.map((e) =>
-                    h(
+                    touchable(h(
                       'li',
                       {},
                       h('div', {}, h('strong', {}, fmt.money(e.amount)), h('div', { class: 'muted' }, `${fmt.date(e.expense_date)} · ${e.shift_id ? `poste n°${e.shift_id}` : e.method === 'mobile money' ? 'mobile money' : 'caisse'}`)),
                       e.voucher
                         ? h('a', { class: 'btn secondary', href: `/api/expenses/${e.id}/voucher`, target: '_blank', rel: 'noopener' }, 'Bon de sortie')
                         : edit(voucherButton('Joindre le bon', (base64) => api.put(`/expenses/${e.id}/voucher`, { voucher: base64 }).then(() => (toast('Bon de sortie joint'), load())))),
-                    ),
+                    ), `Versement · ${fmt.money(e.amount)}`, cashActions(e)),
                   ),
                 )
               : h('div', { class: 'empty' }, 'Aucun versement ce mois.'),
@@ -222,22 +296,19 @@ export async function renderRent(page) {
           )
         : null,
       card(
-        cardHeader('Carburant pris avant l’application', before.length ? fmt.money(beforeTotal) : null, edit(button('Ajouter', beforeDialog, { variant: 'ghost', iconName: 'plus' }))),
+        cardHeader('Carburant pris avant l’application', before.length ? fmt.money(beforeTotal) : null, edit(button('Ajouter', () => beforeDialog(), { variant: 'ghost', iconName: 'plus' }))),
         before.length
           ? h(
               'ul',
               { class: 'device-list' },
               before.map((d) =>
-                h(
-                  'li',
-                  {},
-                  h('div', {}, h('strong', {}, fmt.money(d.amount)), h('div', { class: 'muted' }, [fmt.date(d.created_at), d.note].filter(Boolean).join(' · '))),
-                  edit(
-                    button('Retirer', async () => {
-                      if (!(await confirmDialog('Retirer cette ligne ?', fmt.money(d.amount), { confirmLabel: 'Retirer', danger: true }))) return;
-                      draw(await api.del(`/rent/before/${d.id}?month=${month}`));
-                    }, { variant: 'secondary' }),
-                  ),
+                touchable(
+                  h('li', {}, h('div', {}, h('strong', {}, fmt.money(d.amount)), h('div', { class: 'muted' }, [fmt.date(d.created_at), d.note].filter(Boolean).join(' · ')))),
+                  `Avant l’application · ${fmt.money(d.amount)}`,
+                  flags.readonly ? [] : [
+                    { label: 'Modifier', onClick: () => beforeDialog(d) },
+                    removeAction('Supprimer cette ligne ?', fmt.money(d.amount), () => api.del(`/rent/before/${d.id}?month=${month}`)),
+                  ],
                 ),
               ),
             )
