@@ -5,7 +5,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { FUNCTIONS, monthLabel, ofMonth, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
-const { deductionSources, checkSource } = require('../deductions');
+const { deductionSources, checkSource, settleDeductions, unsettle } = require('../deductions');
 
 const manager = requireRole('manager');
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -154,6 +154,8 @@ module.exports = function staffRoutes(db, { mailer }) {
           )
           .run(date, SALARY, amount, description, staff.name, source === 'poste' ? 'espèces' : source, shift?.id ?? null, req.user.id, staff.id, month, kind).lastInsertRowid,
       );
+      // The salary paid: the credits kept from it are paid by the agent.
+      if (kind === 'salaire') settleDeductions(db, staff, month, req.user.id);
       audit(db, req, {
         category: 'agents',
         action: kind === 'avance' ? 'staff_advance' : 'staff_payment',
@@ -280,7 +282,8 @@ module.exports = function staffRoutes(db, { mailer }) {
   router.post('/staff/:id/deductions/skip', manager, (req, res) => {
     const staff = staffRow(req.params.id);
     const source = checkSource(db, staff, { saleId: Number(req.body?.saleId) });
-    db.prepare('INSERT OR IGNORE INTO deduction_skips (staff_id, sale_id, source_at, user_id) VALUES (?, ?, ?, ?)').run(staff.id, source.id, source.created_at, req.user.id);
+    // Set aside for a month: still owed then, it comes back.
+    db.prepare("INSERT OR REPLACE INTO deduction_skips (staff_id, sale_id, source_at, user_id, created_at) VALUES (?, ?, ?, ?, datetime('now'))").run(staff.id, source.id, source.created_at, req.user.id);
     audit(db, req, { category: 'agents', action: 'staff_deduction_skipped', entity: 'staff', id: staff.id, summary: `Pas de retenue pour ${staff.name} : crédit de ${source.customer_name} (${money(source.left)})` });
     res.status(201).json({ ok: true });
   });
@@ -289,7 +292,10 @@ module.exports = function staffRoutes(db, { mailer }) {
     const staff = staffRow(req.params.id);
     const d = db.prepare('SELECT * FROM staff_deductions WHERE id = ? AND staff_id = ? AND manual = 1').get(Number(req.params.deductionId), staff.id);
     if (!d) fail(404, 'Retenue introuvable.');
-    db.prepare('DELETE FROM staff_deductions WHERE id = ?').run(d.id);
+    transaction(db, () => {
+      unsettle(db, d);
+      db.prepare('DELETE FROM staff_deductions WHERE id = ?').run(d.id);
+    });
     audit(db, req, { category: 'agents', action: 'staff_deduction_removed', entity: 'staff', id: staff.id, summary: `Retenue retirée du salaire ${ofMonth(d.pay_month)} de ${staff.name} : ${money(d.amount)}`, before: d });
     res.status(204).end();
   });

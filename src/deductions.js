@@ -3,13 +3,17 @@
 // entered (up to its amount), kept from a month's pay. Rows of staff_deductions with manual = 1; the
 // automatic rows of version 32 are left over and never counted.
 const { round, fail } = require('./util');
-const { creditAllocation } = require('./loyalty');
+const { creditAllocation, refreshCustomer } = require('./loyalty');
+
+// The payment method of a credit settled by a deduction from an agent's salary: no money moves (the salary
+// paid is that much smaller), so the cash book, the shifts and the receipts leave it out.
+const DEDUCTION_METHOD = 'retenue sur salaire';
 
 // A month's deductions of an agent, with what each is about.
 function deductionLines(db, staffId, month) {
   return db
     .prepare(
-      `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at,
+      `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.payment_id,
          c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount,
          e.description AS expense_description, e.expense_date AS expense_day, e.amount AS expense_amount
        FROM staff_deductions d
@@ -39,7 +43,8 @@ function deductionSources(db, staff) {
     .prepare(
       `SELECT s.id, s.created_at, s.amount, s.customer_id, c.name AS customer_name, p.name AS product_name, s.liters,
          date(s.created_at, 'localtime', '+1 month') < date('now', 'localtime') AS old,
-         EXISTS (SELECT 1 FROM deduction_skips k WHERE k.staff_id = ? AND k.sale_id = s.id AND k.source_at = s.created_at) AS skipped
+         EXISTS (SELECT 1 FROM deduction_skips k WHERE k.staff_id = ? AND k.sale_id = s.id AND k.source_at = s.created_at
+           AND k.created_at > datetime('now', '-1 month')) AS skipped
        FROM sales s JOIN customers c ON c.id = s.customer_id JOIN products p ON p.id = s.product_id
        WHERE s.kind = 'credit' AND NOT c.internal AND c.type != 'account'
          AND s.staff_id = ?
@@ -78,4 +83,31 @@ function checkSource(db, staff, { saleId, expenseId }) {
   return source;
 }
 
-module.exports = { deductionLines, deductionLabel, deductionSources, checkSource };
+// The salary of a month paid: each credit kept that month is paid by the agent (a payment of the customer,
+// written once; settled FIFO with the customer's other debts like any payment).
+function settleDeductions(db, staff, month, userId) {
+  const rows = db
+    .prepare(
+      `SELECT d.id, d.amount, s.customer_id FROM staff_deductions d JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at
+       WHERE d.staff_id = ? AND d.pay_month = ? AND d.manual = 1 AND d.payment_id IS NULL`,
+    )
+    .all(staff.id, month);
+  const customers = new Set();
+  for (const d of rows) {
+    const p = db.prepare('INSERT INTO payments (customer_id, amount, method, reference, user_id) VALUES (?, ?, ?, ?, ?)').run(d.customer_id, d.amount, DEDUCTION_METHOD, `Retenue sur le salaire de ${staff.name}`, userId);
+    db.prepare('UPDATE staff_deductions SET payment_id = ? WHERE id = ?').run(Number(p.lastInsertRowid), d.id);
+    customers.add(d.customer_id);
+  }
+  for (const c of customers) refreshCustomer(db, c);
+  return rows.length;
+}
+
+// A deduction removed: the payment it wrote goes too.
+function unsettle(db, deduction) {
+  if (!deduction.payment_id) return;
+  const p = db.prepare('SELECT customer_id FROM payments WHERE id = ?').get(deduction.payment_id);
+  db.prepare('DELETE FROM payments WHERE id = ?').run(deduction.payment_id);
+  if (p) refreshCustomer(db, p.customer_id);
+}
+
+module.exports = { deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, unsettle, DEDUCTION_METHOD };

@@ -691,10 +691,12 @@ const MIGRATIONS = [
   // Deductions set by hand on the agent's record (version 39): only these count; a remark.
   ['staff_deductions', 'manual', 'INTEGER NOT NULL DEFAULT 0'],
   ['staff_deductions', 'note', 'TEXT'],
+  // The customer's payment written when the agent's salary of that month is paid (version 41).
+  ['staff_deductions', 'payment_id', 'INTEGER'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 40;
+const SCHEMA_VERSION = 41;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
