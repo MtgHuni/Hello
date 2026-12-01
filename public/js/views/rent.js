@@ -215,12 +215,79 @@ export async function renderRent(page) {
     }
   }
 
-  function draw({ landlord: c, rents, sheet, before, fuel = [] }) {
+  // One fuel taken: product, litres, time, price; to its shift.
+  const fuelRow = (f) =>
+    h(
+      'li',
+      f.shift_id ? { class: 'clickable', tabIndex: 0, role: 'link', onclick: () => (location.hash = `#/postes/${f.shift_id}`), onkeydown: (k) => k.key === 'Enter' && (location.hash = `#/postes/${f.shift_id}`) } : {},
+      h('div', {}, h('strong', {}, `${f.product_name} · ${fmt.liters(f.liters)}`), h('div', { class: 'muted' }, `${fmt.dateTime(f.created_at)} · ${fmt.price(f.unit_price)}`)),
+      h('span', { class: 'num' }, fmt.money(f.amount)),
+    );
+  // One cash payment: amount, date, where from, its voucher; touched, corrected or removed.
+  const cashRow = (e) =>
+    touchable(
+      h(
+        'li',
+        {},
+        h('div', {}, h('strong', {}, fmt.money(e.amount)), h('div', { class: 'muted' }, `${fmt.date(e.expense_date)} · ${e.shift_id ? `poste n°${e.shift_id}` : e.method === 'mobile money' ? 'mobile money' : 'caisse'}`)),
+        e.voucher
+          ? h('a', { class: 'btn secondary', href: `/api/expenses/${e.id}/voucher`, target: '_blank', rel: 'noopener' }, 'Bon de sortie')
+          : edit(voucherButton('Joindre le bon', (base64) => api.put(`/expenses/${e.id}/voucher`, { voucher: base64 }).then(() => (toast('Bon de sortie joint'), load())))),
+      ),
+      `Versement · ${fmt.money(e.amount)}`,
+      cashActions(e),
+    );
+  // How a month ends, in words.
+  const status = (m) => {
+    if (m.net > 0.005) return { label: 'Reste à payer', value: fmt.money(m.net), cls: 'total variance-neg' };
+    if (m.due <= 0.005) return { label: 'Couvert par l’avance des mois d’avant', value: fmt.money(m.amount), cls: 'total' };
+    if (m.net < -0.005) return { label: m.cashTotal < 0.005 ? 'Couvert par le carburant · avance' : 'Payé · avance', value: fmt.money(-m.net), cls: 'total' };
+    return { label: m.cashTotal < 0.005 ? 'Couvert par le carburant' : 'Payé', value: fmt.money(m.paid), cls: 'total' };
+  };
+  // An advance: the months it covers, and what is left on the next one.
+  const aheadLines = (a, net) =>
+    a
+      ? [
+          line('Avance sur les mois à venir', fmt.money(-net)),
+          a.coveredUntil ? line('Couvre le loyer jusqu’à', capitalize(monthName(a.coveredUntil))) : null,
+          a.rest > 0.005 ? line(`Déjà payé sur ${monthName(a.restMonth)}`, fmt.money(a.rest)) : null,
+        ]
+      : null;
+  // The rent today: this month's status and how far an advance goes.
+  const situation = (m) => {
+    const st = status(m);
+    return [line(`${capitalize(monthName(m.month))} · ${st.label}`, st.value, st.cls), aheadLines(m.ahead, m.net)];
+  };
+  const carriedLine = (m) =>
+    Math.abs(m.carried) < 0.005
+      ? null
+      : m.carried > 0
+        ? line('Reste du mois d’avant', fmt.money(m.carried))
+        : line(m.first ? 'Carburant pris avant l’application' : 'Avance des mois d’avant', `− ${fmt.money(-m.carried)}`);
+  // One month in full.
+  const monthBlock = (m, open) => {
+    const st = status(m);
+    return h(
+      'details',
+      { class: 'report-ops', open },
+      h('summary', {}, `${capitalize(monthName(m.month))} · ${st.label} ${st.value}`),
+      line('Loyer du mois', fmt.money(m.amount)),
+      carriedLine(m),
+      line('À payer ce mois', fmt.money(Math.max(0, m.due)), 'total'),
+      line(`Carburant pris · ${m.fuel.length}`, `− ${fmt.money(m.fuelTotal)}`),
+      m.fuel.length ? h('ul', { class: 'device-list' }, m.fuel.map(fuelRow)) : null,
+      line(`Espèces versées · ${m.cash.length}`, `− ${fmt.money(m.cashTotal)}`),
+      m.cash.length ? h('ul', { class: 'device-list' }, m.cash.map(cashRow)) : null,
+      line(st.label, st.value, st.cls),
+      aheadLines(m.ahead, m.net),
+      h('div', { class: 'no-print', style: 'margin:8px 0 12px' }, shareButton(`/api/rent.pdf?month=${m.month}`, `loyer-${m.month}.pdf`)),
+    );
+  };
+
+  function draw({ landlord: c, rents, sheet, before, outside = [], history = [] }) {
     if (!c) {
       return setContent(page, pageHeader('Loyer'), card(h('div', { class: 'empty' }, 'Aucun propriétaire.'), buttonRow([adminEdit(button('Ajouter le propriétaire', () => landlordDialog(null), { iconName: 'plus' }))])));
     }
-    const pick = h('input', { type: 'month', class: 'input', value: month, min: rents[0]?.from_month, max: thisMonth(), 'aria-label': 'Mois' });
-    pick.addEventListener('change', () => pick.value && ((month = pick.value), load()));
     const beforeTotal = before.reduce((t, d) => t + d.amount, 0);
 
     setContent(
@@ -229,7 +296,6 @@ export async function renderRent(page) {
         'Loyer',
         rents.length ? `${fmt.money(rents.at(-1).amount)} par mois` : null,
         rents.length ? edit(button('Payer', () => payDialog(sheet), { iconName: 'cash' })) : null,
-        sheet ? shareButton(`/api/rent.pdf?month=${month}`, `loyer-${month}.pdf`) : null,
       ),
       card(
         cardHeader(
@@ -263,65 +329,24 @@ export async function renderRent(page) {
                   removeAction('Supprimer ce loyer ?', `Dès ${monthName(r.from_month)} · ${fmt.money(r.amount)}`, () => api.del(`/rent/lines/${r.from_month}?month=${month}`)),
                 ] : []),
               ),
-              h('div', { class: 'row no-print', style: 'margin:12px 0' }, pick),
-              sheet
-                ? [
-                    line(`Loyer de ${monthName(month)}`, fmt.money(sheet.amount)),
-                    Math.abs(sheet.carried) > 0.005
-                      ? line(sheet.carried > 0 ? 'Reste du mois d’avant' : sheet.first ? 'Carburant pris avant l’application' : 'Pris en avance le mois d’avant', fmt.money(Math.abs(sheet.carried)))
-                      : null,
-                    line(`Carburant pris · ${sheet.fuel.length}`, fmt.money(sheet.fuelTotal)),
-                    line(`Espèces versées · ${sheet.cash.length}`, fmt.money(sheet.cashTotal)),
-                    sheet.net < -0.005
-                      ? line('Carburant pris en plus, reporté', fmt.money(-sheet.net), 'total')
-                      : line('Reste à payer', fmt.money(Math.max(0, sheet.net)), `total${sheet.net > 0.005 ? ' variance-neg' : ''}`),
-                  ]
-                : h('div', { class: 'empty' }, 'Pas de loyer ce mois.'),
+              history.length ? situation(history[0]) : null,
             ]
           : h('div', { class: 'empty' }, 'Aucun loyer.'),
       ),
-      sheet
+      // Every month, newest first (this month open): what was due, the fuel and cash in detail, how it ends.
+      history.length
         ? card(
-            cardHeader('Espèces versées'),
-            sheet.cash.length
-              ? h(
-                  'ul',
-                  { class: 'device-list' },
-                  sheet.cash.map((e) =>
-                    touchable(h(
-                      'li',
-                      {},
-                      h('div', {}, h('strong', {}, fmt.money(e.amount)), h('div', { class: 'muted' }, `${fmt.date(e.expense_date)} · ${e.shift_id ? `poste n°${e.shift_id}` : e.method === 'mobile money' ? 'mobile money' : 'caisse'}`)),
-                      e.voucher
-                        ? h('a', { class: 'btn secondary', href: `/api/expenses/${e.id}/voucher`, target: '_blank', rel: 'noopener' }, 'Bon de sortie')
-                        : edit(voucherButton('Joindre le bon', (base64) => api.put(`/expenses/${e.id}/voucher`, { voucher: base64 }).then(() => (toast('Bon de sortie joint'), load())))),
-                    ), `Versement · ${fmt.money(e.amount)}`, cashActions(e)),
-                  ),
-                )
-              : h('div', { class: 'empty' }, 'Aucun versement ce mois.'),
+            cardHeader('Mois par mois'),
+            history.map((m, i) => monthBlock(m, i === 0)),
           )
         : null,
-      // Every fuel taken, by month (the month shown open), each line to its shift.
-      card(
-        cardHeader('Carburant pris', fuel.length ? fmt.money(fuel.reduce((t, f) => t + f.amount, 0)) : null),
-        fuel.length
-          ? [...new Set(fuel.map((f) => f.month))].map((m) => {
-              const rows = fuel.filter((f) => f.month === m);
-              return h(
-                'details',
-                { class: 'report-ops', open: m === month },
-                h('summary', {}, `${capitalize(monthName(m))} (${rows.length}) · ${fmt.money(rows.reduce((t, f) => t + f.amount, 0))}`),
-                h(
-                  'ul',
-                  { class: 'device-list' },
-                  rows.map((f) =>
-                    h('li', f.shift_id ? { class: 'clickable', tabIndex: 0, role: 'link', onclick: () => (location.hash = `#/postes/${f.shift_id}`), onkeydown: (k) => k.key === 'Enter' && (location.hash = `#/postes/${f.shift_id}`) } : {}, h('div', {}, h('strong', {}, `${f.product_name} · ${fmt.liters(f.liters)}`), h('div', { class: 'muted' }, `${fmt.dateTime(f.created_at)} · ${fmt.price(f.unit_price)}`)), h('span', { class: 'num' }, fmt.money(f.amount))),
-                  ),
-                ),
-              );
-            })
-          : h('div', { class: 'empty' }, 'Aucun carburant pris.'),
-      ),
+      // Fuel taken before the first month of rent: not counted in it.
+      outside.length
+        ? card(
+            cardHeader('Carburant pris avant le premier loyer', fmt.money(outside.reduce((t, f) => t + f.amount, 0))),
+            h('ul', { class: 'device-list' }, outside.map(fuelRow)),
+          )
+        : null,
       card(
         cardHeader('Carburant pris avant l’application', before.length ? fmt.money(beforeTotal) : null, edit(button('Ajouter', () => beforeDialog(), { variant: 'ghost', iconName: 'plus' }))),
         before.length

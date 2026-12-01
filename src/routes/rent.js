@@ -6,7 +6,7 @@ const { fail, num, str, transaction } = require('../util');
 const { emailParam } = require('./mail');
 const { customerNamed, mergeCustomers } = require('./customers');
 const { refreshCustomer } = require('../loyalty');
-const { rentsOf, rentSheet, rentPdf, RENT } = require('../rent');
+const { rentsOf, rentSheet, rentHistory, rentPdf, RENT } = require('../rent');
 const { monthLabel } = require('../payroll');
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -43,8 +43,12 @@ module.exports = function rentRoutes(db) {
       .all(id);
   const state = (month) => {
     const c = landlordRow();
-    if (!c) return { month, landlord: null, rents: [], sheet: null, before: [], fuel: [] };
-    return { month, landlord: c, rents: rentsOf(db, c.id), sheet: rentSheet(db, c.id, month), before: before(c.id), fuel: fuelOf(c.id) };
+    if (!c) return { month, landlord: null, rents: [], sheet: null, before: [], fuel: [], history: [] };
+    const until = month > thisMonth() ? month : thisMonth();
+    const rents = rentsOf(db, c.id);
+    // The fuel of months before the first rent: not counted in the rent.
+    const outside = rents.length ? fuelOf(c.id).filter((f) => f.month < rents[0].from_month) : fuelOf(c.id);
+    return { month, landlord: c, rents, sheet: rentSheet(db, c.id, month), before: before(c.id), fuel: fuelOf(c.id), outside, history: rentHistory(db, c.id, until).reverse() };
   };
 
   router.get('/rent', manager, (req, res) => res.json(state(monthParam(req.query.month))));

@@ -2888,6 +2888,12 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   assert.ok(!(await admin('GET', '/api/customers')).data.some((x) => x.id === bailleur.id && x.balance !== 0));
   r = (await admin('GET', `/api/rent?month=${prev}`)).data.sheet;
   assert.deepStrictEqual({ first: r.first, before: r.before, carried: r.carried, net: r.net }, { first: true, before: 2000, carried: -2000, net: -1800 });
+  // Month by month, newest first: an advance says how far it covers the rent.
+  const add = (mo, k) => { const [yy, mm] = mo.split('-').map(Number); const d = new Date(yy, mm - 1 + k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  const hist = (await admin('GET', `/api/rent?month=${month}`)).data.history;
+  assert.deepStrictEqual(hist.map((x) => x.month), [month, prev]);
+  assert.deepStrictEqual(hist[1].ahead, { coveredUntil: add(prev, 3), rest: 300, restMonth: add(prev, 4) });
+  assert.strictEqual(hist[1].due, -1500);
 
   // The landlord was already a customer: linked to that record once confirmed; rent, fuel and old debt go with them.
   const existing = Number(db.prepare("INSERT INTO customers (type, name, phone) VALUES ('individual', 'Papa Kasongo', '0811112222')").run().lastInsertRowid);
