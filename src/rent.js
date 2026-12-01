@@ -37,20 +37,53 @@ function monthLines(db, customerId, month) {
 
 // The month's sheet: rent, what the month before left, the fuel and cash paid, what remains.
 function rentSheet(db, customerId, month) {
+  const last = rentSheets(db, customerId, month).at(-1);
+  return last?.month === month ? last : null;
+}
+// Every month's sheet from the first rent to `until`, oldest first.
+function rentSheets(db, customerId, until) {
   const rents = rentsOf(db, customerId);
-  if (!rents.length || month < rents[0].from_month) return null;
+  if (!rents.length || until < rents[0].from_month) return [];
   // The fuel taken before the app (their « ancienne dette »): rent paid ahead, from the first month.
   const before = round(db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM old_debts WHERE customer_id = ?').get(customerId).v);
   let carried = -before;
-  for (let m = rents[0].from_month; ; m = nextMonth(m)) {
+  const sheets = [];
+  for (let m = rents[0].from_month; m <= until && sheets.length < 600; m = nextMonth(m)) {
     const { fuel, cash } = monthLines(db, customerId, m);
     const fuelTotal = round(fuel.reduce((t, x) => t + x.amount, 0));
     const cashTotal = round(cash.reduce((t, x) => t + x.amount, 0));
     const amount = amountFor(rents, m);
     const net = round(carried + amount - fuelTotal - cashTotal);
-    if (m === month) return { month, first: m === rents[0].from_month, before, amount, carried, fuel, fuelTotal, cash, cashTotal, paid: round(fuelTotal + cashTotal), net };
+    sheets.push({ month: m, first: m === rents[0].from_month, before, amount, carried, fuel, fuelTotal, cash, cashTotal, paid: round(fuelTotal + cashTotal), net });
     carried = net;
   }
+  return sheets;
+}
+
+// Every month from the first rent to `until`, oldest first: each sheet with what was due (`due` = the
+// month's rent + what the month before left), and when the landlord is ahead, how far it goes (`ahead`:
+// the months it covers whole, then what is left on the next one).
+function rentHistory(db, customerId, until) {
+  const rents = rentsOf(db, customerId);
+  if (!rents.length) return [];
+  return rentSheets(db, customerId, until).map((sheet) => {
+    const m = sheet.month;
+    let ahead = null;
+    if (sheet.net < -0.005) {
+      let left = -sheet.net;
+      let next = nextMonth(m);
+      let coveredUntil = null;
+      for (let i = 0; i < 600; i++) {
+        const amount = amountFor(rents, next);
+        if (amount <= 0 || left < amount - 0.005) break;
+        left = round(left - amount);
+        coveredUntil = next;
+        next = nextMonth(next);
+      }
+      ahead = { coveredUntil, rest: round(left), restMonth: next };
+    }
+    return { ...sheet, due: round(sheet.amount + sheet.carried), ahead };
+  });
 }
 
 const METHOD = { espèces: 'Espèces', 'mobile money': 'Mobile money' };
@@ -98,4 +131,4 @@ function rentPdf({ landlord, sheet, vouchers = {}, stationName, now }) {
   return report.finish();
 }
 
-module.exports = { RENT, rentsOf, rentSheet, rentPdf };
+module.exports = { RENT, rentsOf, rentSheet, rentHistory, rentPdf };
