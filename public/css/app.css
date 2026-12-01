@@ -2105,6 +2105,9 @@ input.switch:checked::before { transform: translateX(22px); background: var(--bg
 .device-list { list-style: none; margin: 0; padding: 0; }
 .device-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--separator, rgba(127, 127, 127, 0.25)); }
 .device-list li:first-child { border-top: 0; }
+/* A line that opens its shift (the landlord's fuel). */
+.device-list li.clickable { cursor: pointer; transition: background-color 0.2s; }
+.device-list li.clickable:hover { background: var(--fill-4); }
 .device-list .btn-row { margin: 0; }
 .voucher-pick .btn { width: 100%; }
 .voucher-thumb { display: block; max-width: 100%; max-height: 220px; object-fit: contain; border: 2px solid var(--separator); }

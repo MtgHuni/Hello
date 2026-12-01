@@ -456,7 +456,11 @@ export function statement(acc, period, onPeriod, { onOldDebt, clientSpace = fals
           ...(flags.combos ? [{ label: 'Combos', align: 'right', render: (m) => (m.points ? `+${m.points}` : m.combosUsed ? `−${m.combosUsed}` : '') }] : []),
         ],
         acc.movements,
-        { empty: 'Aucune opération sur cette période.', onRowClick: onOldDebt ? (m) => m.type === 'old_debt' && onOldDebt(m) : undefined },
+        {
+          empty: 'Aucune opération sur cette période.',
+          canClick: (m) => (m.type === 'old_debt' && onOldDebt) || (!clientSpace && m.shiftId),
+          onRowClick: (m) => (m.type === 'old_debt' && onOldDebt ? onOldDebt(m) : (location.hash = `#/postes/${m.shiftId}`)),
+        },
       ),
       acc.movements.length
         ? h('div', { class: 'summary-line total', style: 'padding:14px 22px' }, h('span', {}, 'Solde en fin de période'), h('span', {}, fmt.money(acc.closing)))

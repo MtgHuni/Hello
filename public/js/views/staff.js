@@ -149,8 +149,14 @@ function monthCard(s, m, current, reload) {
     // Kept from the pay, set by hand; touched, it can be removed.
     m.deductions.map((d) => {
       const row = line(d.refund_of ? deductionLabel(d) : `${d.auto ? 'Retenue automatique' : 'Retenue'} · ${deductionLabel(d)}${d.covered_at ? ' · réglé' : ''}`, d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(-d.amount));
-      if (d.refund_of) return row;
-      if (flags.readonly) return row;
+      const shiftLink = d.shift_id ? { label: 'Voir le poste', onClick: () => (location.hash = `#/postes/${d.shift_id}`) } : null;
+      const asLink = () => {
+        if (!shiftLink) return row;
+        row.classList.add('clickable');
+        Object.assign(row, { tabIndex: 0, role: 'link', onclick: shiftLink.onClick, onkeydown: (k) => k.key === 'Enter' && shiftLink.onClick() });
+        return row;
+      };
+      if (d.refund_of || flags.readonly) return asLink();
       row.classList.add('clickable');
       // Kept by itself: forgiven, it goes to the next month. Set by hand: removed.
       const forgive = {
@@ -166,11 +172,11 @@ function monthCard(s, m, current, reload) {
           }
         },
       };
-      if (d.auto && d.covered_at) return row;
+      if (d.auto && d.covered_at) return asLink();
       const open = () =>
         actionSheet({
           title: `Retenue · ${fmt.money(d.amount)}`,
-          actions: d.auto ? [forgive] : [
+          actions: [shiftLink, ...(d.auto ? [forgive] : [
             {
               label: 'Retirer',
               destructive: true,
@@ -185,7 +191,7 @@ function monthCard(s, m, current, reload) {
                 }
               },
             },
-          ],
+          ])].filter(Boolean),
         });
       Object.assign(row, { tabIndex: 0, role: 'button', onclick: open, onkeydown: (k) => k.key === 'Enter' && open() });
       return row;
@@ -235,7 +241,7 @@ function toKeepCard(s, list, month, reload) {
         h(
           'li',
           {},
-          h('div', { class: 'summary-line' }, h('span', {}, h('strong', {}, c.customer_name), h('span', { class: 'muted' }, ` · ${fmt.date(c.created_at)} · ${c.product_name} ${fmt.liters(c.liters)}`)), h('strong', { class: 'num' }, fmt.money(c.left))),
+          h(c.shift_id ? 'a' : 'div', { class: 'summary-line', href: c.shift_id ? `#/postes/${c.shift_id}` : null }, h('span', {}, h('strong', {}, c.customer_name), h('span', { class: 'muted' }, ` · ${fmt.date(c.created_at)} · ${c.product_name} ${fmt.liters(c.liters)}`)), h('strong', { class: 'num' }, fmt.money(c.left))),
           edit(buttonRow([button('Retenir', () => keep(c))])),
         ),
       ),
