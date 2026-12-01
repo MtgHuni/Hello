@@ -2937,24 +2937,29 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   db.prepare("INSERT INTO staff_deductions (staff_id, sale_id, amount, reason, pay_month) VALUES (?, ?, 99, 'retenue', ?)").run(agent.id, sale, month);
   assert.strictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.months[0].deducted, 40);
 
-  // Credits over a month old granted by the agent: to decide, keep or not. A recent one is not listed.
+  // Every credit still owed is listed at once; those over a month old are kept by themselves.
+  assert.deepStrictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.toKeep.map((c) => [c.id, c.left]), [[sale, 20]]);
   const old = (days, amount, by = agent.id) =>
     Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 10, 1.5, ?, ?, ?, datetime('now', '-${days} days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, amount, user, by).lastInsertRowid);
   const a = old(40, 15);
   const b = old(45, 12);
   const orphan = old(40, 9, null); // granted by nobody known: never on this agent's record
   let rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
-  assert.deepStrictEqual(rec.toDecide.map((c) => c.id).sort(), [a, b].sort());
+  const autos = rec.months[0].deductions.filter((d) => d.auto);
+  assert.deepStrictEqual(autos.map((d) => [d.sale_id, d.amount]).sort((x, y) => x[0] - y[0]), [[a, 15], [b, 12]].sort((x, y) => x[0] - y[0]));
+  assert.strictEqual(rec.months[0].deducted, 67);
+  assert.deepStrictEqual(rec.toKeep.map((c) => c.id), [sale]);
+  // Read again: nothing kept twice.
+  assert.strictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.months[0].deductions.filter((d) => d.auto).length, 2);
   assert.match((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: orphan, amount: 1, month })).data.error, /pas d’agent/);
-  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions/skip`, { saleId: a })).status, 201);
-  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: b, amount: 12, month })).status, 201);
+  // Forgiven: moved to the next month, not kept by itself again this month; it can still be kept by hand.
+  const autoA = autos.find((d) => d.sale_id === a);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions/${autoA.id}/forgive`)).status, 200);
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
-  assert.deepStrictEqual(rec.toDecide, []);
   assert.strictEqual(rec.months[0].deducted, 52);
-  // Not kept: it comes back a month later if still owed.
-  db.prepare("UPDATE deduction_skips SET created_at = datetime('now', '-32 days') WHERE sale_id = ?").run(a);
-  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
-  assert.deepStrictEqual(rec.toDecide.map((c) => c.id), [a]);
+  assert.deepStrictEqual(rec.toKeep.map((c) => c.id).sort(), [sale, a].sort());
+  const manualOne = rec.months[0].deductions.find((d) => !d.auto);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions/${manualOne.id}/forgive`)).status, 404, 'seule une retenue automatique se pardonne');
 
   // The salary paid: the credits kept are covered for the station; the customer still owes them.
   const cashBefore = (await admin('GET', '/api/cashbook')).data;
@@ -2983,7 +2988,7 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   const sub = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('account', 'Abonné de l’agent')").run().lastInsertRowid);
   const subSale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 10, 1.5, 15, ?, ?, datetime('now', '-50 days'))`).run(shift.id, sub, nozzle.id, nozzle.product_id, user, agent.id).lastInsertRowid);
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
-  assert.ok(!rec.toDecide.some((c) => c.id === subSale));
+  assert.ok(!rec.toKeep.some((c) => c.id === subSale));
   assert.ok(!(await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.credits.some((c) => c.id === subSale));
   const refused = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: subSale, amount: 5, month });
   assert.strictEqual(refused.status, 400);
@@ -2995,7 +3000,7 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.strictEqual(adv.data.description, 'Avance à Agent Retenue : Achat de carburant pour le groupe');
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].advanced, 30);
-  assert.strictEqual(rec.months[0].deducted, 40);
+  assert.strictEqual(rec.months[0].deducted, 52, "la retenue automatique revient tant que le crédit est dû");
 
   // From « Mon poste »: the expense form's « Avance à un agent », paid with the shift's money.
   const open = db.prepare("SELECT id FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
@@ -3014,7 +3019,8 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   const refund = rec.months[0].deductions.find((d) => d.refund_of);
   assert.ok(refund, 'remboursement à l’agent');
   assert.strictEqual(refund.amount, -40);
-  assert.strictEqual(rec.months[0].deducted, round2(deductedBefore - 40));
+  // The automatic one not yet covered shrinks to nothing: the customer paid it before the salary.
+  assert.strictEqual(rec.months[0].deducted, round2(deductedBefore - 52));
   assert.strictEqual(coveredOutstanding(db), 0);
   // Read again: nothing written twice; the deduction paid back no longer removable.
   assert.strictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.months[0].deductions.filter((d) => d.refund_of).length, 1);
@@ -3083,7 +3089,7 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   const client = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('individual', 'Client du mois payé')").run().lastInsertRowid);
   const shift = db.prepare('SELECT id FROM shifts ORDER BY id LIMIT 1').get();
   const nozzle = db.prepare('SELECT n.id, t.product_id FROM nozzles n JOIN tanks t ON t.id = n.tank_id LIMIT 1').get();
-  const sale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 4, 1.5, 6, ?, datetime('now', '-40 days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
+  const sale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 4, 1.5, 6, ?, datetime('now', '-5 days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
   let rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.deductionMonth, month);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 50, source: 'espèces' })).status, 201);

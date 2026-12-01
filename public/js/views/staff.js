@@ -114,7 +114,7 @@ export async function renderStaffDetail(page, ctx) {
       line('Paie depuis', capital(monthLabel(s.pay_from))),
       data.salaries.length > 1 ? data.salaries.map((x) => line(`Dès ${monthLabel(x.from_month)}`, fmt.money(x.amount))) : null,
     ),
-    toDecideCard(s, data.toDecide, data.deductionMonth, reload),
+    toKeepCard(s, data.toKeep, data.deductionMonth, reload),
     data.months.map((m, i) => monthCard(s, m, i === 0, reload)),
   );
 }
@@ -148,14 +148,29 @@ function monthCard(s, m, current, reload) {
     }),
     // Kept from the pay, set by hand; touched, it can be removed.
     m.deductions.map((d) => {
-      const row = line(d.refund_of ? deductionLabel(d) : `Retenue · ${deductionLabel(d)}${d.covered_at ? ' · réglé' : ''}`, d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(-d.amount));
+      const row = line(d.refund_of ? deductionLabel(d) : `${d.auto ? 'Retenue automatique' : 'Retenue'} · ${deductionLabel(d)}${d.covered_at ? ' · réglé' : ''}`, d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(-d.amount));
       if (d.refund_of) return row;
       if (flags.readonly) return row;
       row.classList.add('clickable');
+      // Kept by itself: forgiven, it goes to the next month. Set by hand: removed.
+      const forgive = {
+        label: 'Pardonner (mois suivant)',
+        onClick: async () => {
+          if (!(await confirmDialog('Pardonner cette retenue ?', `${deductionLabel(d)} · ${fmt.money(d.amount)}`, { confirmLabel: 'Pardonner' }))) return;
+          try {
+            await api.post(`/staff/${s.id}/deductions/${d.id}/forgive`);
+            toast('Retenue reportée au mois suivant');
+            reload();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        },
+      };
+      if (d.auto && d.covered_at) return row;
       const open = () =>
         actionSheet({
           title: `Retenue · ${fmt.money(d.amount)}`,
-          actions: [
+          actions: d.auto ? [forgive] : [
             {
               label: 'Retirer',
               destructive: true,
@@ -184,10 +199,11 @@ function monthCard(s, m, current, reload) {
   );
 }
 
-// The credits over a month old the agent granted, still owed: kept from the pay (the amount can be
-// lowered), or not; once decided, the credit leaves the list.
-function toDecideCard(s, list, month, reload) {
+// The credits the agent granted, still owed and not kept: « Retenir » puts one on the month still open (the
+// amount can be lowered). Those over a month old are kept by themselves.
+function toKeepCard(s, list, month, reload) {
   if (!list?.length) return null;
+  let stale = false;
   const keep = async (c) => {
     stale = false;
     const ok = await formDialog({
@@ -208,21 +224,10 @@ function toDecideCard(s, list, month, reload) {
     if (ok) toast('Retenue enregistrée');
     if (ok || stale) reload();
   };
-  let stale = false;
-  const skip = async (c) => {
-    if (!(await confirmDialog('Ne pas retenir ?', `${c.customer_name} · ${fmt.money(c.left)}`, { confirmLabel: 'Ne pas retenir' }))) return;
-    try {
-      await api.post(`/staff/${s.id}/deductions/skip`, { saleId: c.id });
-      toast('Pas de retenue');
-      reload();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  };
   return h(
     'section',
     { class: 'card section' },
-    cardHeader('Retenues à décider', `${list.length} crédit${list.length > 1 ? 's' : ''} de plus d’un mois`),
+    cardHeader('Crédits à retenir', `${list.length} crédit${list.length > 1 ? 's' : ''}`),
     h(
       'ul',
       { class: 'decide-list' },
@@ -231,7 +236,7 @@ function toDecideCard(s, list, month, reload) {
           'li',
           {},
           h('div', { class: 'summary-line' }, h('span', {}, h('strong', {}, c.customer_name), h('span', { class: 'muted' }, ` · ${fmt.date(c.created_at)} · ${c.product_name} ${fmt.liters(c.liters)}`)), h('strong', { class: 'num' }, fmt.money(c.left))),
-          edit(buttonRow([button('Retenir', () => keep(c)), button('Ne pas retenir', () => skip(c), { variant: 'secondary' })])),
+          edit(buttonRow([button('Retenir', () => keep(c))])),
         ),
       ),
     ),

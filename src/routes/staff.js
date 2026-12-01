@@ -5,7 +5,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { FUNCTIONS, monthLabel, ofMonth, addMonths, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
-const { deductionSources, checkSource, settleDeductions, syncRefunds, unsettle } = require('../deductions');
+const { deductionSources, checkSource, settleDeductions, syncRefunds, unsettle, autoDeductions } = require('../deductions');
 
 const manager = requireRole('manager');
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -47,12 +47,24 @@ module.exports = function staffRoutes(db, { mailer }) {
 
   // A month whose salary was paid and nothing is left to pay: no more deductions on it.
   const paidMonth = (sheet) => !!sheet && sheet.paid > 0.005 && sheet.due < 0.005;
+  // The month deductions go to: this one, or the next once this one is paid.
+  const openMonth = (staff) => {
+    const month = currentMonth(db);
+    return month >= staff.pay_from && paidMonth(sheetOf(db, staff, month)) ? addMonths(month, 1) : month;
+  };
+  // Credits over a month old kept by themselves (not for an agent gone, nor before their first month counted).
+  const autoKeep = (staff) => {
+    const month = openMonth(staff);
+    if (month < staff.pay_from || (staff.left_on && staff.left_on < `${month}-01`)) return;
+    transaction(db, () => autoDeductions(db, staff, month));
+  };
 
   // A login linked to an agent: the credits it entered with nobody named become theirs (« Accordé par »).
   const grantedByLogin = (staffId, userId) => userId && db.prepare('UPDATE sales SET staff_id = ? WHERE staff_id IS NULL AND user_id = ?').run(staffId, userId);
 
   router.get('/staff', manager, (req, res) => {
     syncRefunds(db, currentMonth(db));
+    for (const st of db.prepare('SELECT * FROM staff').all()) autoKeep(st);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const first = db.prepare('SELECT MIN(pay_from) AS m FROM staff').get().m;
     res.json({ ...payroll(db, month), firstMonth: first && first < currentMonth(db) ? first : currentMonth(db) });
@@ -61,6 +73,7 @@ module.exports = function staffRoutes(db, { mailer }) {
   router.get('/staff/:id', manager, (req, res) => {
     syncRefunds(db, currentMonth(db));
     const staff = staffRow(req.params.id);
+    autoKeep(staff);
     // Up to this month, or the next one when a deduction already went to it (this month paid).
     const ahead = db.prepare('SELECT MAX(pay_month) AS m FROM staff_deductions WHERE staff_id = ? AND manual = 1').get(staff.id).m;
     const until = ahead && ahead > currentMonth(db) ? ahead : currentMonth(db);
@@ -71,14 +84,15 @@ module.exports = function staffRoutes(db, { mailer }) {
       months,
       // Credits over a month old granted by the agent, still owed: keep them or not, on the current month's
       // pay, or the next one once it is paid.
-      toDecide: deductionSources(db, staff).toDecide,
-      deductionMonth: paidMonth(months[0]) ? addMonths(months[0].month, 1) : months[0]?.month ?? currentMonth(db),
+      toKeep: deductionSources(db, staff).toKeep,
+      deductionMonth: openMonth(staff),
     });
   });
 
   router.get('/staff/:id/payslip.pdf', manager, (req, res) => {
     syncRefunds(db, currentMonth(db));
     const staff = staffRow(req.params.id);
+    autoKeep(staff);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const pdf = payslipPdf({ staff, sheet: sheetOf(db, staff, month), activity: activityOf(db, staff, month), stationName: getSettings(db).stationName });
     res.set('Content-Type', 'application/pdf');
@@ -290,14 +304,18 @@ module.exports = function staffRoutes(db, { mailer }) {
     res.status(201).json({ id });
   });
 
-  // A credit over a month old not kept from the agent: it leaves the list to decide.
-  router.post('/staff/:id/deductions/skip', manager, (req, res) => {
+  // A deduction kept by itself, forgiven: it leaves this month and is not kept by itself again before the next.
+  router.post('/staff/:id/deductions/:deductionId/forgive', manager, (req, res) => {
     const staff = staffRow(req.params.id);
-    const source = checkSource(db, staff, { saleId: Number(req.body?.saleId) });
-    // Set aside for a month: still owed then, it comes back.
-    db.prepare("INSERT OR REPLACE INTO deduction_skips (staff_id, sale_id, source_at, user_id, created_at) VALUES (?, ?, ?, ?, datetime('now'))").run(staff.id, source.id, source.created_at, req.user.id);
-    audit(db, req, { category: 'agents', action: 'staff_deduction_skipped', entity: 'staff', id: staff.id, summary: `Pas de retenue pour ${staff.name} : crédit de ${source.customer_name} (${money(source.left)})` });
-    res.status(201).json({ ok: true });
+    const d = db.prepare('SELECT * FROM staff_deductions WHERE id = ? AND staff_id = ? AND manual = 1 AND auto = 1').get(Number(req.params.deductionId), staff.id);
+    if (!d) fail(404, 'Retenue introuvable.');
+    if (d.covered_at) fail(409, 'Le salaire de ce mois est payé : la retenue est réglée.');
+    transaction(db, () => {
+      db.prepare('INSERT OR REPLACE INTO deduction_skips (staff_id, sale_id, source_at, user_id, month) VALUES (?, ?, ?, ?, ?)').run(staff.id, d.sale_id, d.source_at, req.user.id, d.pay_month);
+      db.prepare('DELETE FROM staff_deductions WHERE id = ?').run(d.id);
+      audit(db, req, { category: 'agents', action: 'staff_deduction_forgiven', entity: 'staff', id: staff.id, summary: `Retenue pardonnée à ${staff.name} pour ${monthLabel(d.pay_month)} : ${money(d.amount)} (reportée au mois suivant)`, before: d });
+    });
+    res.json({ ok: true });
   });
 
   router.delete('/staff/:id/deductions/:deductionId', manager, (req, res) => {
