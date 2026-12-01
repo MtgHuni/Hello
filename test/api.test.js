@@ -360,7 +360,8 @@ test('pompiste : client rapide (particulier), crédit accordé, règlement et d�
   assert.strictEqual(paid.status, 201);
   assert.strictEqual(paid.data.balance, 30, 'reste 30 $ de l’ancienne dette');
   const kambale = await customer(payer.data.id);
-  assert.ok(kambale.movements.some((m) => m.type === 'old_debt' && m.debit === 50));
+  assert.ok(kambale.movements.some((m) => m.type === 'old_debt' && m.debit === 50 && m.shiftId === shift.id));
+  assert.ok(kambale.movements.some((m) => m.type === 'payment' && m.shiftId === shift.id), 'chaque ligne mène à son poste');
   assert.strictEqual(kambale.customer.old_debt, 50);
   assert.strictEqual((await gerant('GET', '/api/customers/receivables')).data.rows.find((r) => r.id === payer.data.id).old, 30, 'ancienne dette : plus de 30 jours');
   // The manager adds another notebook debt, then removes it.
@@ -2939,6 +2940,7 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
 
   // Every credit still owed is listed at once; those over a month old are kept by themselves.
   assert.deepStrictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.toKeep.map((c) => [c.id, c.left]), [[sale, 20]]);
+  assert.ok((await admin('GET', `/api/staff/${agent.id}`)).data.toKeep[0].shift_id, 'le crédit mène à son poste');
   const old = (days, amount, by = agent.id) =>
     Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 10, 1.5, ?, ?, ?, datetime('now', '-${days} days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, amount, user, by).lastInsertRowid);
   const a = old(40, 15);

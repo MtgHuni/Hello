@@ -57,7 +57,7 @@ function customerRoutes(db, { mailer } = {}) {
 
     const sales = db
       .prepare(
-        `SELECT s.id, s.created_at, s.kind, s.liters, s.unit_price, s.amount, s.points, s.points_due, s.combos_used, s.plate, s.over_limit, p.name AS product_name
+        `SELECT s.id, s.created_at, s.kind, s.shift_id, s.liters, s.unit_price, s.amount, s.points, s.points_due, s.combos_used, s.plate, s.over_limit, p.name AS product_name
          FROM (SELECT * FROM sales WHERE customer_id = ? AND ${inRange}) s JOIN products p ON p.id = s.product_id
          ORDER BY s.created_at, s.id`,
       )
@@ -89,6 +89,7 @@ function customerRoutes(db, { mailer } = {}) {
       ...sales.map((s) => ({
         date: s.created_at,
         type: 'sale',
+        shiftId: s.shift_id,
         label:
           s.kind === 'combo'
             ? `${s.product_name} — ${frNum(s.liters)} L échangés contre ${s.combos_used} combos`
@@ -106,6 +107,7 @@ function customerRoutes(db, { mailer } = {}) {
         date: d.created_at,
         type: 'old_debt',
         id: d.id,
+        shiftId: d.shift_id,
         // A customer « Interne » (the landlord): fuel taken before the app, counted against the rent, never owed.
         label: `${customer.internal ? 'Carburant pris avant l’application' : 'Ancienne dette, d’avant l’application'}${d.note ? ` — ${d.note}` : ''}${d.shift_id ? ` (déclarée à la pompe, poste n°${d.shift_id})` : ''}`,
         debit: customer.internal ? 0 : d.amount,
@@ -115,6 +117,7 @@ function customerRoutes(db, { mailer } = {}) {
       ...payments.map((p) => ({
         date: p.created_at,
         type: 'payment',
+        shiftId: p.shift_id,
         label: `Règlement ${p.method}${p.reference ? ` — ${p.reference}` : ''}${p.shift_id ? ` (encaissé à la pompe, poste n°${p.shift_id})` : ''}`,
         debit: 0,
         credit: p.amount,

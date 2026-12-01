@@ -13,7 +13,7 @@ function deductionLines(db, staffId, month) {
   return db
     .prepare(
       `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.covered_at, d.refund_of, d.auto,
-         c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount,
+         c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount, s.shift_id,
          e.description AS expense_description, e.expense_date AS expense_day, e.amount AS expense_amount
        FROM staff_deductions d
        LEFT JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at LEFT JOIN customers c ON c.id = s.customer_id
@@ -41,7 +41,7 @@ const keptOn = (db, { saleId = null, expenseId = null, at }) =>
 function deductionSources(db, staff) {
   const credits = db
     .prepare(
-      `SELECT s.id, s.created_at, s.amount, s.customer_id, c.name AS customer_name, p.name AS product_name, s.liters,
+      `SELECT s.id, s.created_at, s.amount, s.shift_id, s.customer_id, c.name AS customer_name, p.name AS product_name, s.liters,
          date(s.created_at, 'localtime', '+1 month') < date('now', 'localtime') AS old
        FROM sales s JOIN customers c ON c.id = s.customer_id JOIN products p ON p.id = s.product_id
        WHERE s.kind = 'credit' AND NOT c.internal AND c.type != 'account'

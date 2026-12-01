@@ -200,7 +200,7 @@ export async function renderRent(page) {
                   'ul',
                   { class: 'device-list' },
                   sheet.fuel.map((f) =>
-                    h('li', {}, h('div', {}, h('strong', {}, `${f.product_name} · ${fmt.liters(f.liters)}`), h('div', { class: 'muted' }, `${fmt.dateTime(f.created_at)} · ${fmt.price(f.unit_price)}`)), h('span', { class: 'num' }, fmt.money(f.amount))),
+                    h('li', f.shift_id ? { class: 'clickable', tabIndex: 0, role: 'link', onclick: () => (location.hash = `#/postes/${f.shift_id}`), onkeydown: (k) => k.key === 'Enter' && (location.hash = `#/postes/${f.shift_id}`) } : {}, h('div', {}, h('strong', {}, `${f.product_name} · ${fmt.liters(f.liters)}`), h('div', { class: 'muted' }, `${fmt.dateTime(f.created_at)} · ${fmt.price(f.unit_price)}`)), h('span', { class: 'num' }, fmt.money(f.amount))),
                   ),
                 )
               : h('div', { class: 'empty' }, 'Aucun carburant pris ce mois.'),
