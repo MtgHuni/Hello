@@ -146,7 +146,7 @@ function monthCard(s, m, current, reload) {
     }),
     // Kept from the pay, set by hand; touched, it can be removed.
     m.deductions.map((d) => {
-      const row = line(`Retenue · ${deductionLabel(d)}`, fmt.money(-d.amount));
+      const row = line(`Retenue · ${deductionLabel(d)}${d.payment_id ? ' · réglé' : ''}`, fmt.money(-d.amount));
       if (flags.readonly) return row;
       row.classList.add('clickable');
       const open = () =>

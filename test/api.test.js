@@ -2950,6 +2950,27 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.deepStrictEqual(rec.toDecide, []);
   assert.strictEqual(rec.months[0].deducted, 52);
+  // Not kept: it comes back a month later if still owed.
+  db.prepare("UPDATE deduction_skips SET created_at = datetime('now', '-32 days') WHERE sale_id = ?").run(a);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.deepStrictEqual(rec.toDecide.map((c) => c.id), [a]);
+
+  // The salary paid: the credits kept are paid by the agent (« retenue sur salaire »), no money in the cash book.
+  const cashBefore = (await admin('GET', '/api/cashbook')).data;
+  const owedBefore = (await customer(client)).balance;
+  const pay = await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 10, source: 'espèces' });
+  assert.strictEqual(pay.status, 201, JSON.stringify(pay.data));
+  const settled = db.prepare("SELECT amount, method FROM payments WHERE customer_id = ? AND method = 'retenue sur salaire' ORDER BY id").all(client);
+  assert.deepStrictEqual(settled.map((x) => x.amount).sort((x, y) => x - y), [12, 40]);
+  assert.strictEqual(round2((await customer(client)).balance), round2(owedBefore - 52));
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.ok(rec.months[0].deductions.every((d) => d.payment_id));
+  const cashAfter = (await admin('GET', '/api/cashbook')).data;
+  assert.strictEqual(round2(cashAfter.balances.cash.balance), round2(cashBefore.balances.cash.balance - 10), 'seul le salaire sort de la caisse');
+  // A settled deduction removed: its payment goes too.
+  const twelve = rec.months[0].deductions.find((d) => d.amount === 12);
+  assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/deductions/${twelve.id}`)).status, 204);
+  assert.strictEqual(db.prepare("SELECT COUNT(*) AS n FROM payments WHERE customer_id = ? AND method = 'retenue sur salaire'").get(client).n, 1);
 
   // A subscriber's credit is never kept from an agent.
   const sub = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('account', 'Abonné de l’agent')").run().lastInsertRowid);
@@ -2965,6 +2986,7 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.strictEqual(adv.data.description, 'Avance à Agent Retenue : Achat de carburant pour le groupe');
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].advanced, 30);
+  assert.strictEqual(rec.months[0].deducted, 40);
 
   // From « Mon poste »: the expense form's « Avance à un agent », paid with the shift's money.
   const open = db.prepare("SELECT id FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();

@@ -419,7 +419,7 @@ module.exports = function reportRoutes(db) {
 
     const payments = db
       .prepare(
-        `SELECT ROUND(COALESCE(SUM(amount), 0), 2) AS total FROM payments WHERE date(created_at, 'localtime') BETWEEN ? AND ?`,
+        `SELECT ROUND(COALESCE(SUM(amount), 0), 2) AS total FROM payments WHERE date(created_at, 'localtime') BETWEEN ? AND ? AND method != 'retenue sur salaire'`,
       )
       .get(from, to).total;
 

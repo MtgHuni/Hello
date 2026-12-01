@@ -77,7 +77,7 @@ function createMailJobs(db, mailer) {
       const p = db
         .prepare('SELECT p.*, u.name AS user_name FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE p.id = ?')
         .get(id);
-      const c = p && customerFor(p.customer_id, 'recu');
+      const c = p && p.method !== 'retenue sur salaire' && customerFor(p.customer_id, 'recu');
       if (!c) continue;
       toCustomer(c, 'recu', {
         subject: `Reçu de règlement : ${fmt.money(p.amount)}`,

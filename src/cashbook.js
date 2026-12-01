@@ -70,7 +70,7 @@ function allEntries(db) {
   for (const p of db
     .prepare(
       `SELECT p.id, p.created_at AS at, date(p.created_at, 'localtime') AS day, p.amount, p.method, p.reference, c.id AS customer_id, c.name
-       FROM payments p JOIN customers c ON c.id = p.customer_id WHERE p.shift_id IS NULL`,
+       FROM payments p JOIN customers c ON c.id = p.customer_id WHERE p.shift_id IS NULL AND p.method != 'retenue sur salaire'`,
     )
     .all()) {
     push({ at: p.at, day: p.day, account: ACCOUNT_OF_METHOD[p.method], in: p.amount, label: `Règlement de ${p.name}${p.reference ? ` (${p.reference})` : ''}`, source: 'payment', id: p.id, link: `#/clients/${p.customer_id}` });
