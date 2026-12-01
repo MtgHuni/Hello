@@ -3144,6 +3144,11 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 1, source: 'espèces', voucher: 'pas une image' })).status, 400);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 30, source: 'espèces', voucher: jpeg })).status, 201);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 20, source: 'espèces' })).status, 201);
+  // A real photo (about 1 MB once in base64) goes through, as with the rent.
+  const big = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(800000, 1)]).toString('base64');
+  const bigAdv = await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 1, source: 'espèces', voucher: big });
+  assert.strictEqual(bigAdv.status, 201, JSON.stringify(bigAdv.data));
+  assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/operations/${bigAdv.data.id}`)).status < 300, true);
   // An advance too, with its voucher.
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 5, source: 'espèces', reason: 'Transport', voucher: jpeg })).status, 201);
   let pays = (await admin('GET', `/api/staff/${agent.id}`)).data.months.find((x) => x.month === month).payments;

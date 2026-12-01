@@ -39,7 +39,7 @@ function createApp({ dbFile }) {
     next();
   });
   // A photo (reduced on the phone) is bigger than any form.
-  app.use(['/api/meters/read', '/api/customers/plate/read', '/api/customers/notebook/read', '/api/rent/payments', /^\/api\/expenses\/\d+\/voucher$/], express.json({ limit: '5mb' }));
+  app.use(['/api/meters/read', '/api/customers/plate/read', '/api/customers/notebook/read', '/api/rent/payments', /^\/api\/expenses\/\d+\/voucher$/, /^\/api\/staff\/\d+\/(payments|advances|operations\/\d+\/voucher)$/], express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '100kb' }));
   const pub = path.join(__dirname, '..', 'public');
   for (const dir of ['fonts', 'media', 'icons']) app.use(`/${dir}`, express.static(path.join(pub, dir), { maxAge: '7d' }));
