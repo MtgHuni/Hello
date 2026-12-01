@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { flags, edit } from '../ui.js';
 import { h, fmt, pageHeader, table, segmented, kpi, field, button, formDialog, confirmDialog, confirmPayment, actionSheet, toast, todayISO, setContent, nameChips } from '../ui.js';
 import { PRESETS, presetRange } from './reports.js';
+import { voucherPicker } from '../photo.js';
 
 const METHODS = [
   ['espèces', 'Espèces'],
@@ -152,6 +153,7 @@ async function agentAdvanceDialog(reload) {
     return toast(err.message, 'error');
   }
   if (!agents.length) return toast('Aucun agent.', 'error');
+  const voucher = voucherPicker();
   const ok = await formDialog({
     title: 'Avance à un agent',
     grid: false,
@@ -161,9 +163,10 @@ async function agentAdvanceDialog(reload) {
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
       { name: 'date', label: 'Date', type: 'date', value: todayISO(), max: todayISO() },
       { name: 'source', label: 'D’où', type: 'segment', options: [['espèces', 'Caisse'], ['mobile money', 'Mobile money'], ['poste', 'Argent du poste']], value: 'espèces', full: true },
+      { type: 'node', name: 'voucher', full: true, node: voucher.node },
     ],
     submitLabel: 'Donner l’avance',
-    onSubmit: (d) => api.post(`/staff/${d.staffId}/advances`, { reason: d.reason, amount: Number(d.amount), date: d.date, source: d.source }),
+    onSubmit: (d) => api.post(`/staff/${d.staffId}/advances`, { reason: d.reason, amount: Number(d.amount), date: d.date, source: d.source, voucher: voucher.value }),
   });
   if (ok) {
     toast('Avance enregistrée');

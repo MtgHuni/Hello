@@ -3144,13 +3144,15 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 1, source: 'espèces', voucher: 'pas une image' })).status, 400);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 30, source: 'espèces', voucher: jpeg })).status, 201);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 20, source: 'espèces' })).status, 201);
+  // An advance too, with its voucher.
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 5, source: 'espèces', reason: 'Transport', voucher: jpeg })).status, 201);
   let pays = (await admin('GET', `/api/staff/${agent.id}`)).data.months.find((x) => x.month === month).payments;
   assert.deepStrictEqual(pays.map((e) => [e.amount, e.voucher]), [[30, 1], [20, 0]]);
   assert.strictEqual((await admin('PUT', `/api/staff/${agent.id}/operations/${pays[1].id}/voucher`, { voucher: jpeg })).status, 200);
   assert.strictEqual((await admin('GET', `/api/expenses/${pays[1].id}/voucher`)).status, 200);
   const slip = await fetch(`${baseUrl}/api/staff/${agent.id}/payslip.pdf?month=${month}`, { headers: { Cookie: `sid=${token}` } });
   const slipText = Buffer.from(await slip.arrayBuffer()).toString('latin1');
-  assert.strictEqual((slipText.match(/\/Subtype \/Image/g) || []).length, 2);
+  assert.strictEqual((slipText.match(/\/Subtype \/Image/g) || []).length, 3);
   assert.match(slipText, /Bon de sortie/);
   const paid = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 6, month });
   assert.strictEqual(paid.data.code, 'month_paid');

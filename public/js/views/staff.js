@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { h, fmt, flags, edit, adminEdit, canAdmin, pageHeader, cardHeader, kpi, badge, button, table, field, formDialog, confirmDialog, actionSheet, toast, todayISO, setContent, shareButton, buttonRow } from '../ui.js';
 import { icon } from '../icons.js';
-import { voucherButton } from '../photo.js';
+import { voucherButton, voucherPicker } from '../photo.js';
 
 // Agents: the pay of a month (#/agents) and each agent's record (#/agents/<id>). An advance or a
 // salary paid is an expense « Salaires » of the agent (src/routes/staff.js, src/payroll.js).
@@ -348,15 +348,15 @@ function operationMenu(s, e, reload) {
   actionSheet({
     title: `${e.pay_kind === 'avance' ? 'Avance' : 'Salaire'} · ${fmt.money(e.amount)} · ${fmt.date(e.expense_date)}`,
     actions: [
-      e.pay_kind === 'salaire' && e.voucher ? { label: 'Voir le bon de sortie', onClick: () => window.open(`/api/expenses/${e.id}/voucher`, '_blank', 'noopener') } : null,
-      e.pay_kind === 'salaire' ? { label: e.voucher ? 'Remplacer le bon de sortie' : 'Joindre le bon de sortie', onClick: () => attachVoucher(s, e, reload) } : null,
+      e.voucher ? { label: 'Voir le bon de sortie', onClick: () => window.open(`/api/expenses/${e.id}/voucher`, '_blank', 'noopener') } : null,
+      { label: e.voucher ? 'Remplacer le bon de sortie' : 'Joindre le bon de sortie', onClick: () => attachVoucher(s, e, reload) },
       { label: 'Corriger le montant', onClick: () => correctOperation(s, e, reload) },
       { label: `Annuler ${what}`, destructive: true, onClick: () => cancelOperation(s, e, reload) },
     ].filter(Boolean),
   });
 }
 
-// A salary payment's voucher taken afterwards: the camera or the phone's photos.
+// A salary payment's or advance's voucher taken afterwards: the camera or the phone's photos.
 function attachVoucher(s, e, reload) {
   const btn = voucherButton('', async (base64) => {
     await api.put(`/staff/${s.id}/operations/${e.id}/voucher`, { voucher: base64 });
@@ -391,6 +391,7 @@ async function cancelOperation(s, e, reload) {
 }
 
 async function advanceDialog(s, reload) {
+  const voucher = voucherPicker();
   const ok = await formDialog({
     title: `Avance — ${s.name}`,
     fields: [
@@ -398,9 +399,10 @@ async function advanceDialog(s, reload) {
       { name: 'reason', label: 'Motif', placeholder: 'Facultatif' },
       { name: 'date', label: 'Date', type: 'date', value: todayISO(), max: todayISO() },
       { name: 'source', label: 'D’où', type: 'segment', options: SOURCES, value: 'espèces', full: true },
+      { type: 'node', name: 'voucher', full: true, node: voucher.node },
     ],
     submitLabel: 'Donner l’avance',
-    onSubmit: (d) => api.post(`/staff/${s.id}/advances`, { ...d, amount: Number(d.amount) }),
+    onSubmit: (d) => api.post(`/staff/${s.id}/advances`, { reason: d.reason, date: d.date, source: d.source, amount: Number(d.amount), voucher: voucher.value }),
   });
   if (ok) {
     toast('Avance enregistrée.');
@@ -412,13 +414,7 @@ async function advanceDialog(s, reload) {
 async function payDialog(s, months, reload) {
   const netOf = (m) => months.find((x) => x.month === m)?.due || 0;
   // The voucher (« bon de sortie »), when there is one.
-  let voucher = null;
-  const thumb = h('img', { class: 'voucher-thumb', alt: 'Bon de sortie', hidden: true });
-  const take = voucherButton('Photo du bon de sortie', (base64) => {
-    voucher = base64;
-    thumb.src = `data:image/jpeg;base64,${base64}`;
-    thumb.hidden = false;
-  });
+  const voucher = voucherPicker();
   const ok = await formDialog({
     title: `Payer — ${s.name}`,
     fields: [
@@ -434,10 +430,10 @@ async function payDialog(s, months, reload) {
       },
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: netOf(months[0].month) || '' },
       { name: 'source', label: 'D’où', type: 'segment', options: SOURCES, value: 'espèces', full: true },
-      { type: 'node', name: 'voucher', full: true, node: h('div', { class: 'stack voucher-pick' }, take, thumb) },
+      { type: 'node', name: 'voucher', full: true, node: voucher.node },
     ],
     submitLabel: 'Payer',
-    onSubmit: (d) => api.post(`/staff/${s.id}/payments`, { month: d.month, source: d.source, amount: Number(d.amount), voucher }),
+    onSubmit: (d) => api.post(`/staff/${s.id}/payments`, { month: d.month, source: d.source, amount: Number(d.amount), voucher: voucher.value }),
   });
   if (ok) {
     toast('Paiement enregistré.');
