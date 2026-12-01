@@ -3,17 +3,16 @@
 // entered (up to its amount), kept from a month's pay. Rows of staff_deductions with manual = 1; the
 // automatic rows of version 32 are left over and never counted.
 const { round, fail } = require('./util');
-const { creditAllocation, refreshCustomer } = require('./loyalty');
+const { creditAllocation } = require('./loyalty');
 
-// The payment method of a credit settled by a deduction from an agent's salary: no money moves (the salary
-// paid is that much smaller), so the cash book, the shifts and the receipts leave it out.
+// The payment method once written for a credit settled by a deduction (versions 41 only, removed by 42).
 const DEDUCTION_METHOD = 'retenue sur salaire';
 
 // A month's deductions of an agent, with what each is about.
 function deductionLines(db, staffId, month) {
   return db
     .prepare(
-      `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.payment_id,
+      `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.covered_at, d.refund_of,
          c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount,
          e.description AS expense_description, e.expense_date AS expense_day, e.amount AS expense_amount
        FROM staff_deductions d
@@ -26,6 +25,7 @@ function deductionLines(db, staffId, month) {
 
 // How a deduction reads: « Crédit de Marie du 12/09/2026 », « Dépense « Carton » du 03/10/2026 ».
 function deductionLabel(d, date = (day) => day) {
+  if (d.refund_of) return `Remboursé : crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${date(d.sale_at)}` : ''}`;
   const what = d.sale_id
     ? `Crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${date(d.sale_at)}` : ' (annulé)'}`
     : `Dépense ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${date(d.expense_day)}` : ''}`;
@@ -83,31 +83,88 @@ function checkSource(db, staff, { saleId, expenseId }) {
   return source;
 }
 
-// The salary of a month paid: each credit kept that month is paid by the agent (a payment of the customer,
-// written once; settled FIFO with the customer's other debts like any payment).
-function settleDeductions(db, staff, month, userId) {
+// The salary of a month paid: each credit kept that month is covered for the station (the agent paid it),
+// with what the customer still owed on it then. The customer still owes it.
+function settleDeductions(db, staff, month) {
   const rows = db
     .prepare(
-      `SELECT d.id, d.amount, s.customer_id FROM staff_deductions d JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at
-       WHERE d.staff_id = ? AND d.pay_month = ? AND d.manual = 1 AND d.payment_id IS NULL`,
+      `SELECT d.id, d.sale_id, s.customer_id FROM staff_deductions d JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at
+       WHERE d.staff_id = ? AND d.pay_month = ? AND d.manual = 1 AND d.reason = 'retenue' AND d.refund_of IS NULL AND d.covered_at IS NULL`,
     )
     .all(staff.id, month);
-  const customers = new Set();
   for (const d of rows) {
-    const p = db.prepare('INSERT INTO payments (customer_id, amount, method, reference, user_id) VALUES (?, ?, ?, ?, ?)').run(d.customer_id, d.amount, DEDUCTION_METHOD, `Retenue sur le salaire de ${staff.name}`, userId);
-    db.prepare('UPDATE staff_deductions SET payment_id = ? WHERE id = ?').run(Number(p.lastInsertRowid), d.id);
-    customers.add(d.customer_id);
+    db.prepare("UPDATE staff_deductions SET covered_at = datetime('now'), cover_unpaid = ? WHERE id = ?").run(unpaidOf(db, d.customer_id, d.sale_id), d.id);
   }
-  for (const c of customers) refreshCustomer(db, c);
   return rows.length;
 }
 
-// A deduction removed: the payment it wrote goes too.
-function unsettle(db, deduction) {
-  if (!deduction.payment_id) return;
-  const p = db.prepare('SELECT customer_id FROM payments WHERE id = ?').get(deduction.payment_id);
-  db.prepare('DELETE FROM payments WHERE id = ?').run(deduction.payment_id);
-  if (p) refreshCustomer(db, p.customer_id);
+// What a customer still owes on one credit.
+function unpaidOf(db, customerId, saleId) {
+  return creditAllocation(db, customerId).find((i) => !i.old && i.id === saleId)?.unpaid ?? 0;
 }
 
-module.exports = { deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, unsettle, DEDUCTION_METHOD };
+// The customer pays a covered credit: that money goes back to the agent, on the current month's pay
+// (rows « rendu », refund_of the deduction; a payment cancelled takes it back). Run before the pay is read.
+function syncRefunds(db, month) {
+  const covered = db
+    .prepare(
+      `SELECT d.*, s.customer_id, s.id AS live_sale,
+         (SELECT ROUND(COALESCE(-SUM(r.amount), 0), 2) FROM staff_deductions r WHERE r.refund_of = d.id) AS refunded
+       FROM staff_deductions d LEFT JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at
+       WHERE d.manual = 1 AND d.reason = 'retenue' AND d.covered_at IS NOT NULL AND d.sale_id IS NOT NULL`,
+    )
+    .all();
+  const insert = db.prepare(
+    "INSERT INTO staff_deductions (staff_id, sale_id, source_at, amount, reason, pay_month, manual, refund_of) VALUES (?, ?, ?, ?, 'rendu', ?, 1, ?)",
+  );
+  let moves = 0;
+  for (const d of covered) {
+    const unpaid = d.live_sale ? unpaidOf(db, d.customer_id, d.sale_id) : 0;
+    if (d.cover_unpaid == null) {
+      // Covered before version 42: what was owed is taken as it stands now.
+      db.prepare('UPDATE staff_deductions SET cover_unpaid = ? WHERE id = ?').run(unpaid, d.id);
+      d.cover_unpaid = unpaid;
+    }
+    const repaid = round(Math.max(0, Math.min(d.amount, d.cover_unpaid - unpaid)));
+    const delta = round(repaid - d.refunded);
+    if (Math.abs(delta) >= 0.005) {
+      insert.run(d.staff_id, d.sale_id, d.source_at, -delta, month, d.id);
+      moves++;
+    }
+  }
+  return moves;
+}
+
+// What the agents have covered and the customers still owe them: not the station's to collect.
+function coveredOutstanding(db) {
+  return round(
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS v FROM staff_deductions
+         WHERE manual = 1 AND sale_id IS NOT NULL AND ((reason = 'retenue' AND covered_at IS NOT NULL) OR refund_of IS NOT NULL)`,
+      )
+      .get().v,
+  );
+}
+
+// The covered credits of customers, with the agent: « couvert par retenue · Paul » on their statement.
+function coveredSales(db, customerId) {
+  return new Map(
+    db
+      .prepare(
+        `SELECT d.sale_id, st.name FROM staff_deductions d JOIN staff st ON st.id = d.staff_id JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at
+         WHERE s.customer_id = ? AND d.manual = 1 AND d.reason = 'retenue' AND d.covered_at IS NOT NULL`,
+      )
+      .all(customerId)
+      .map((r) => [r.sale_id, r.name]),
+  );
+}
+
+// A deduction removed: only while nothing was given back for it.
+function unsettle(db, deduction) {
+  if (deduction.refund_of) fail(409, 'Un remboursement ne se retire pas.');
+  const back = db.prepare('SELECT COUNT(*) AS n FROM staff_deductions WHERE refund_of = ?').get(deduction.id).n;
+  if (back) fail(409, 'Le client a déjà payé une partie de ce crédit : la retenue ne se retire plus.');
+}
+
+module.exports = { deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, syncRefunds, coveredOutstanding, coveredSales, unsettle, DEDUCTION_METHOD };

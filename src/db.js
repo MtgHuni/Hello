@@ -693,10 +693,15 @@ const MIGRATIONS = [
   ['staff_deductions', 'note', 'TEXT'],
   // The customer's payment written when the agent's salary of that month is paid (version 41).
   ['staff_deductions', 'payment_id', 'INTEGER'],
+  // Version 42 (the user's choice A): a deduction covers the credit for the station when the salary is
+  // paid, the customer still owes; their later payments go back to the agent (rows refund_of).
+  ['staff_deductions', 'covered_at', 'TEXT'],
+  ['staff_deductions', 'cover_unpaid', 'REAL'],
+  ['staff_deductions', 'refund_of', 'INTEGER'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 41;
+const SCHEMA_VERSION = 42;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
@@ -919,6 +924,13 @@ function openDb(file) {
     // Credit sales only earn their combos once paid: recompute every balance.
     const { refreshCustomer } = require('./loyalty');
     for (const { id } of db.prepare('SELECT id FROM customers').all()) refreshCustomer(db, id);
+  }
+  if (version < 42) {
+    // Version 42: a deduction no longer writes a customer's payment; the credit is covered, still owed.
+    db.exec(`UPDATE staff_deductions SET covered_at = (SELECT created_at FROM payments p WHERE p.id = staff_deductions.payment_id)
+      WHERE payment_id IS NOT NULL AND covered_at IS NULL`);
+    db.exec("DELETE FROM payments WHERE method = 'retenue sur salaire' AND id IN (SELECT payment_id FROM staff_deductions WHERE payment_id IS NOT NULL)");
+    db.exec('UPDATE staff_deductions SET payment_id = NULL WHERE payment_id IS NOT NULL');
   }
   if (version < 40) {
     // Version 40: every credit names the agent who granted it; the older ones, the agent of the login that entered them.

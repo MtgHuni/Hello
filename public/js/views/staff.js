@@ -147,7 +147,8 @@ function monthCard(s, m, current, reload) {
     }),
     // Kept from the pay, set by hand; touched, it can be removed.
     m.deductions.map((d) => {
-      const row = line(`Retenue · ${deductionLabel(d)}${d.payment_id ? ' · réglé' : ''}`, fmt.money(-d.amount));
+      const row = line(d.refund_of ? deductionLabel(d) : `Retenue · ${deductionLabel(d)}${d.covered_at ? ' · réglé' : ''}`, d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(-d.amount));
+      if (d.refund_of) return row;
       if (flags.readonly) return row;
       row.classList.add('clickable');
       const open = () =>
@@ -230,6 +231,7 @@ function toDecideCard(s, list, month, reload) {
 
 // A deduction: « Crédit de Marie du 12 sept. 2026 », « Dépense « Carton » du 3 oct. 2026 ».
 function deductionLabel(d) {
+  if (d.refund_of) return `Remboursé : crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${fmt.date(d.sale_at)}` : ''}`;
   const what = d.sale_id
     ? `crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${fmt.date(d.sale_at)}` : ' (annulé)'}`
     : `dépense ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${fmt.date(d.expense_day)}` : ''}`;

@@ -13,6 +13,7 @@ const { ALERT_TYPES, userAlerts } = require('../alerts');
 const { mailUsage } = require('../mail');
 const { aiEnabled } = require('../claude');
 const { financeAdvice, financeReportPdf } = require('../financeReport');
+const { coveredOutstanding } = require('../deductions');
 
 const manager = requireRole('manager');
 
@@ -219,8 +220,11 @@ module.exports = function reportRoutes(db) {
   // What the customers owe, and the part of it older than 30 days (payments settle the oldest credit first).
   function receivables(customers) {
     const cutoff = db.prepare("SELECT date('now', 'localtime', '-30 days') AS d").get().d;
+    // Credits an agent covered by a deduction: the customers owe them to the agent, not to the station.
+    const covered = coveredOutstanding(db);
     return {
-      total: round(customers.reduce((t, c) => t + Math.max(0, c.balance), 0)),
+      covered,
+      total: round(Math.max(0, customers.reduce((t, c) => t + Math.max(0, c.balance), 0) - covered)),
       old: round(
         customers
           .filter((c) => c.balance > 0)

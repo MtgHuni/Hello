@@ -5,7 +5,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { FUNCTIONS, monthLabel, ofMonth, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
-const { deductionSources, checkSource, settleDeductions, unsettle } = require('../deductions');
+const { deductionSources, checkSource, settleDeductions, syncRefunds, unsettle } = require('../deductions');
 
 const manager = requireRole('manager');
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -49,12 +49,14 @@ module.exports = function staffRoutes(db, { mailer }) {
   const grantedByLogin = (staffId, userId) => userId && db.prepare('UPDATE sales SET staff_id = ? WHERE staff_id IS NULL AND user_id = ?').run(staffId, userId);
 
   router.get('/staff', manager, (req, res) => {
+    syncRefunds(db, currentMonth(db));
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const first = db.prepare('SELECT MIN(pay_from) AS m FROM staff').get().m;
     res.json({ ...payroll(db, month), firstMonth: first && first < currentMonth(db) ? first : currentMonth(db) });
   });
 
   router.get('/staff/:id', manager, (req, res) => {
+    syncRefunds(db, currentMonth(db));
     const staff = staffRow(req.params.id);
     const months = sheetsOf(db, staff, currentMonth(db)).reverse().map((m) => ({ ...m, activity: activityOf(db, staff, m.month) }));
     res.json({
@@ -67,6 +69,7 @@ module.exports = function staffRoutes(db, { mailer }) {
   });
 
   router.get('/staff/:id/payslip.pdf', manager, (req, res) => {
+    syncRefunds(db, currentMonth(db));
     const staff = staffRow(req.params.id);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const pdf = payslipPdf({ staff, sheet: sheetOf(db, staff, month), activity: activityOf(db, staff, month), stationName: getSettings(db).stationName });
@@ -155,7 +158,7 @@ module.exports = function staffRoutes(db, { mailer }) {
           .run(date, SALARY, amount, description, staff.name, source === 'poste' ? 'espèces' : source, shift?.id ?? null, req.user.id, staff.id, month, kind).lastInsertRowid,
       );
       // The salary paid: the credits kept from it are paid by the agent.
-      if (kind === 'salaire') settleDeductions(db, staff, month, req.user.id);
+      if (kind === 'salaire') settleDeductions(db, staff, month);
       audit(db, req, {
         category: 'agents',
         action: kind === 'avance' ? 'staff_advance' : 'staff_payment',
