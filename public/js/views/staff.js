@@ -114,7 +114,7 @@ export async function renderStaffDetail(page, ctx) {
       line('Paie depuis', capital(monthLabel(s.pay_from))),
       data.salaries.length > 1 ? data.salaries.map((x) => line(`Dès ${monthLabel(x.from_month)}`, fmt.money(x.amount))) : null,
     ),
-    toDecideCard(s, data.toDecide, data.months[0]?.month, reload),
+    toDecideCard(s, data.toDecide, data.deductionMonth, reload),
     data.months.map((m, i) => monthCard(s, m, i === 0, reload)),
   );
 }
@@ -131,7 +131,8 @@ function monthCard(s, m, current, reload) {
     cardHeader(
       capital(monthLabel(m.month)),
       null,
-      edit(button('Retenue', () => deductionDialog(s, m.month, reload), { variant: 'secondary', iconName: 'plus' })),
+      // A month paid: its payslip only.
+      m.paid > 0.005 && m.due < 0.005 ? null : edit(button('Retenue', () => deductionDialog(s, m.month, reload), { variant: 'secondary', iconName: 'plus' })),
       shareButton(`/api/staff/${s.id}/payslip.pdf?month=${m.month}`, `bulletin-${s.id}-${m.month}.pdf`),
     ),
     line(m.salary.days < m.salary.daysInMonth ? `Salaire du mois (${m.salary.days} j sur ${m.salary.daysInMonth})` : 'Salaire du mois', fmt.money(m.salary.amount)),
@@ -188,18 +189,26 @@ function monthCard(s, m, current, reload) {
 function toDecideCard(s, list, month, reload) {
   if (!list?.length) return null;
   const keep = async (c) => {
+    stale = false;
     const ok = await formDialog({
       title: `Retenir · ${c.customer_name}`,
       grid: false,
       fields: [{ name: 'amount', label: 'Montant retenu ($)', type: 'number', step: '0.01', min: '0.01', max: String(c.left), required: true, value: c.left.toFixed(2) }],
       submitLabel: 'Retenir',
-      onSubmit: (d) => api.post(`/staff/${s.id}/deductions`, { saleId: c.id, amount: Number(d.amount), month }),
+      onSubmit: async (d) => {
+        try {
+          return await api.post(`/staff/${s.id}/deductions`, { saleId: c.id, amount: Number(String(d.amount).replace(',', '.')), month });
+        } catch (err) {
+          // The list was out of date: shown again as it is now.
+          if (err.code === 'not_deductible') stale = true;
+          throw err;
+        }
+      },
     });
-    if (ok) {
-      toast('Retenue enregistrée');
-      reload();
-    }
+    if (ok) toast('Retenue enregistrée');
+    if (ok || stale) reload();
   };
+  let stale = false;
   const skip = async (c) => {
     if (!(await confirmDialog('Ne pas retenir ?', `${c.customer_name} · ${fmt.money(c.left)}`, { confirmLabel: 'Ne pas retenir' }))) return;
     try {

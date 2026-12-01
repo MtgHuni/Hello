@@ -2942,9 +2942,10 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
     Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 10, 1.5, ?, ?, ?, datetime('now', '-${days} days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, amount, user, by).lastInsertRowid);
   const a = old(40, 15);
   const b = old(45, 12);
-  old(40, 9, null); // granted by nobody known: never on this agent's record
+  const orphan = old(40, 9, null); // granted by nobody known: never on this agent's record
   let rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.deepStrictEqual(rec.toDecide.map((c) => c.id).sort(), [a, b].sort());
+  assert.match((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: orphan, amount: 1, month })).data.error, /pas d’agent/);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions/skip`, { saleId: a })).status, 201);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: b, amount: 12, month })).status, 201);
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
@@ -2984,7 +2985,9 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.ok(!rec.toDecide.some((c) => c.id === subSale));
   assert.ok(!(await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.credits.some((c) => c.id === subSale));
-  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: subSale, amount: 5, month })).status, 400);
+  const refused = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: subSale, amount: 5, month });
+  assert.strictEqual(refused.status, 400);
+  assert.match(refused.data.error, /abonné/);
 
   // Money given to the agent for something: an advance with its reason.
   const adv = await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 30, source: 'espèces', reason: 'Achat de carburant pour le groupe' });
@@ -3064,4 +3067,34 @@ test('migration 42 : une retenue réglée ne laisse plus de règlement au client
   assert.strictEqual(old.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
   old.close();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au mois suivant', async () => {
+  const crypto = require('node:crypto');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(crypto.createHash('sha256').update(token).digest('hex'), adminId);
+  const admin = async (method, url, body) => {
+    const res = await fetch(baseUrl + url, { method, headers: { Cookie: `sid=${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
+  const agent = (await admin('POST', '/api/staff', { name: 'Agent Payé', function: 'Gardien', hiredOn: `${month}-01`, payFrom: month, salary: 50 })).data;
+  const client = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('individual', 'Client du mois payé')").run().lastInsertRowid);
+  const shift = db.prepare('SELECT id FROM shifts ORDER BY id LIMIT 1').get();
+  const nozzle = db.prepare('SELECT n.id, t.product_id FROM nozzles n JOIN tanks t ON t.id = n.tank_id LIMIT 1').get();
+  const sale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 4, 1.5, 6, ?, datetime('now', '-40 days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
+  let rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.strictEqual(rec.deductionMonth, month);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 50, source: 'espèces' })).status, 201);
+  const paid = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 6, month });
+  assert.strictEqual(paid.data.code, 'month_paid');
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  const [y, m] = month.split('-').map(Number);
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+  assert.strictEqual(rec.deductionMonth, next);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 6, month: next })).status, 201);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.strictEqual(rec.months[0].month, next, 'le mois suivant se voit déjà');
+  assert.strictEqual(rec.months[0].deducted, 6);
 });

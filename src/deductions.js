@@ -76,11 +76,18 @@ function deductionSources(db, staff) {
 }
 
 // The source checked and what can still be kept on it.
-function checkSource(db, staff, { saleId, expenseId }) {
+function checkSource(db, staff, { saleId }) {
   const found = deductionSources(db, staff);
-  const source = saleId ? found.credits.find((c) => c.id === saleId) : found.expenses.find((e) => e.id === expenseId);
-  if (!source) fail(400, saleId ? 'Ce crédit n’est pas à retenir sur cet agent.' : 'Cette dépense n’est pas à retenir sur cet agent.');
-  return source;
+  const source = found.credits.find((c) => c.id === saleId);
+  if (source) return source;
+  const sale = db
+    .prepare('SELECT s.kind, s.staff_id, s.customer_id, c.type, c.internal, st.name AS agent FROM sales s JOIN customers c ON c.id = s.customer_id LEFT JOIN staff st ON st.id = s.staff_id WHERE s.id = ?')
+    .get(saleId);
+  if (!sale || sale.kind !== 'credit') fail(400, 'Ce crédit n’existe plus (annulé ou payé à la pompe).', 'not_deductible');
+  if (sale.staff_id !== staff.id) fail(400, sale.agent ? `Ce crédit a été accordé par ${sale.agent}.` : 'Ce crédit n’a pas d’agent : choisissez « Accordé par… » sur le poste.', 'not_deductible');
+  if (sale.type === 'account' || sale.internal) fail(400, 'Le crédit d’un abonné ou d’un client interne ne se retient pas.', 'not_deductible');
+  if (unpaidOf(db, sale.customer_id, saleId) < 0.005) fail(400, 'Ce crédit est déjà payé par le client.', 'not_deductible');
+  fail(400, 'Ce crédit est déjà retenu.', 'not_deductible');
 }
 
 // The salary of a month paid: each credit kept that month is covered for the station (the agent paid it),
