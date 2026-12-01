@@ -246,9 +246,8 @@ async function deductionDialog(s, month, reload) {
   }
   const options = [
     ...sources.credits.map((c) => [`sale:${c.id}`, `Crédit · ${c.customer_name} · ${fmt.date(c.created_at)} · reste ${fmt.money(c.left)}`, c.left]),
-    ...sources.expenses.map((e) => [`expense:${e.id}`, `Dépense · ${e.description} · ${fmt.date(e.expense_date)} · ${fmt.money(e.left)}`, e.left]),
   ];
-  if (!options.length) return toast('Aucun crédit ni dépense à retenir.', 'error');
+  if (!options.length) return toast('Aucun crédit à retenir.', 'error');
   const left = Object.fromEntries(options.map(([v, , l]) => [v, l]));
   const ok = await formDialog({
     title: `Retenue · ${capital(monthLabel(month))}`,
@@ -256,7 +255,7 @@ async function deductionDialog(s, month, reload) {
     fields: [
       {
         name: 'source',
-        label: 'Crédit ou dépense',
+        label: 'Crédit',
         type: 'select',
         required: true,
         options: [['', 'Choisir…'], ...options.map(([v, label]) => [v, label])],
@@ -361,6 +360,7 @@ async function advanceDialog(s, reload) {
     title: `Avance — ${s.name}`,
     fields: [
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
+      { name: 'reason', label: 'Motif', placeholder: 'Facultatif' },
       { name: 'date', label: 'Date', type: 'date', value: todayISO(), max: todayISO() },
       { name: 'source', label: 'D’où', type: 'segment', options: SOURCES, value: 'espèces', full: true },
     ],

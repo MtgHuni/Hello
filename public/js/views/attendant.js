@@ -653,10 +653,10 @@ export async function addCredit(ctx, shift, reload) {
     { name: 'qty', label: 'Quantité', type: 'number', step: '0.01', min: '0.01', required: true, onInput: update, inputmode: 'decimal' },
     { name: 'plate', label: 'Plaque', placeholder: 'Facultatif' },
   ];
-  // « Accordé par »: the agent who grants it, the user's own agent first chosen.
+  // « Accordé par »: the agent who grants it, chosen every time (required).
   const agents = ctx.state.settings.agents || [];
   if (agents.length) {
-    fields.push({ name: 'staffId', label: 'Accordé par', type: 'select', required: true, value: ctx.state.settings.myAgent ?? '', options: [['', 'Choisir…'], ...agents.map((a) => [a.id, a.name])] });
+    fields.push({ name: 'staffId', label: 'Accordé par', type: 'select', required: true, value: '', options: [['', 'Choisir…'], ...agents.map((a) => [a.id, a.name])] });
   }
 
   const ok = await formDialog({

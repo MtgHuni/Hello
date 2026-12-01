@@ -23,6 +23,11 @@ after(() => server.close());
 function client() {
   let cookie = '';
   return async (method, url, body) => {
+    if (method === 'POST' && /^\/api\/shifts\/\d+\/sales$/.test(url) && body && body.staffId === undefined && !body.noAgent) {
+      const agent = db.prepare("SELECT id FROM staff WHERE left_on IS NULL OR left_on >= date('now', 'localtime') ORDER BY id LIMIT 1").get();
+      if (agent) body = { ...body, staffId: agent.id };
+    }
+    if (body?.noAgent) body = Object.fromEntries(Object.entries(body).filter(([k]) => k !== 'noAgent'));
     const res = await fetch(baseUrl + url, {
       method,
       headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
@@ -2909,19 +2914,19 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.deepStrictEqual([sheet.deducted, sheet.net], [0, 300]);
   const sources = (await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data;
   assert.deepStrictEqual(sources.credits.map((c) => [c.id, c.left]), [[sale, 60]]);
-  assert.deepStrictEqual(sources.expenses.map((e) => [e.id, e.left]), [[expense, 25]]);
+  assert.deepStrictEqual(sources.expenses, []);
 
   // Kept by hand: part of the credit, the whole expense; never more than what is left.
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 70, month })).status, 400);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 40, month, note: 'moitié' })).status, 201);
-  const kept = await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, month });
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, month })).status, 400);
+  const kept = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 5, month });
   assert.strictEqual(kept.status, 201);
-  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, amount: 1, month })).status, 400);
   sheet = (await admin('GET', `/api/staff/${agent.id}`)).data.months[0];
-  assert.deepStrictEqual([sheet.deducted, sheet.net], [65, 235]);
-  assert.deepStrictEqual(sheet.deductions.map((d) => [d.amount, d.customer_name || d.expense_description, d.note]), [[40, 'Client de l’agent', 'moitié'], [25, 'Carton perdu', null]]);
-  assert.strictEqual((await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.credits[0].left, 20);
-  assert.strictEqual((await admin('GET', `/api/staff?month=${month}`)).data.agents.find((a) => a.id === agent.id).sheet.deducted, 65);
+  assert.deepStrictEqual([sheet.deducted, sheet.net], [45, 255]);
+  assert.deepStrictEqual(sheet.deductions.map((d) => [d.amount, d.customer_name, d.note]), [[40, 'Client de l’agent', 'moitié'], [5, 'Client de l’agent', null]]);
+  assert.strictEqual((await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.credits[0].left, 15);
+  assert.strictEqual((await admin('GET', `/api/staff?month=${month}`)).data.agents.find((a) => a.id === agent.id).sheet.deducted, 45);
   const slip = (await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1');
   assert.match(slip, /\(Retenues\)/);
 
@@ -2946,6 +2951,13 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.deepStrictEqual(rec.toDecide, []);
   assert.strictEqual(rec.months[0].deducted, 52);
+
+  // Money given to the agent for something: an advance with its reason.
+  const adv = await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 30, source: 'espèces', reason: 'Achat de carburant pour le groupe' });
+  assert.strictEqual(adv.status, 201, JSON.stringify(adv.data));
+  assert.strictEqual(adv.data.description, 'Avance à Agent Retenue : Achat de carburant pour le groupe');
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.strictEqual(rec.months[0].advanced, 30);
 });
 
 test('crédit : « Accordé par » l’agent choisi, sinon celui du compte qui le saisit', async () => {
@@ -2959,4 +2971,7 @@ test('crédit : « Accordé par » l’agent choisi, sinon celui du compte qui l
   assert.strictEqual(r.status, 201, JSON.stringify(r.data));
   assert.strictEqual(db.prepare('SELECT staff_id FROM sales WHERE id = ?').get(r.data.id).staff_id, agent.id);
   assert.strictEqual((await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: reading.product_id, payment: 'credit', liters: 2, staffId: 99999, grantCredit: true })).status, 400);
+  // Required: without « Accordé par », refused.
+  const missing = await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: reading.product_id, payment: 'credit', liters: 2, grantCredit: true, noAgent: true });
+  assert.strictEqual(missing.data.code, 'granted_by');
 });

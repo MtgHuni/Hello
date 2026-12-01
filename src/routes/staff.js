@@ -137,14 +137,14 @@ module.exports = function staffRoutes(db, { mailer }) {
 
   // An advance or a salary paid: an expense « Salaires » of the agent, counted for its month. From the
   // cash book (cash or mobile money), or from the open shift's money (an expense of that shift).
-  function payOut(req, staff, { kind, month, date, amount, source }) {
+  function payOut(req, staff, { kind, month, date, amount, source, reason = null }) {
     let shift = null;
     if (source === 'poste') {
       shift = db.prepare("SELECT * FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
       if (!shift) fail(409, 'Aucun poste ouvert.');
       if (shift.station_closed_at) fail(409, 'La station est fermée : faites l’ouverture pour continuer le poste.', 'station_closed');
     }
-    const description = kind === 'avance' ? `Avance sur salaire : ${staff.name}` : `Salaire ${ofMonth(month)} : ${staff.name}`;
+    const description = kind === 'avance' ? (reason ? `Avance à ${staff.name} : ${reason}` : `Avance sur salaire : ${staff.name}`) : `Salaire ${ofMonth(month)} : ${staff.name}`;
     const id = transaction(db, () => {
       const id = Number(
         db
@@ -159,7 +159,7 @@ module.exports = function staffRoutes(db, { mailer }) {
         action: kind === 'avance' ? 'staff_advance' : 'staff_payment',
         entity: 'expenses',
         id,
-        summary: `${kind === 'avance' ? 'Avance' : `Salaire ${ofMonth(month)}`} payé${kind === 'avance' ? 'e' : ''} à ${staff.name} : ${money(amount)} (${SOURCE_LABEL[source]}${shift ? ` n°${shift.id}` : ''})`,
+        summary: `${kind === 'avance' ? 'Avance' : `Salaire ${ofMonth(month)}`} payé${kind === 'avance' ? 'e' : ''} à ${staff.name} : ${money(amount)} (${SOURCE_LABEL[source]}${shift ? ` n°${shift.id}` : ''})${reason ? ` — ${reason}` : ''}`,
       });
       return id;
     });
@@ -178,7 +178,8 @@ module.exports = function staffRoutes(db, { mailer }) {
     if (date > today()) fail(400, 'La date ne peut pas être après aujourd’hui.');
     const month = date.slice(0, 7);
     if (month < staff.pay_from) fail(400, `Rien n’est compté pour ${staff.name} avant ${monthLabel(staff.pay_from)}.`);
-    res.status(201).json(payOut(req, staff, { kind: 'avance', month, date, amount: amountParam(b.amount), source }));
+    const reason = str(b.reason, 'Le motif', { required: false, max: 200 }) || null;
+    res.status(201).json(payOut(req, staff, { kind: 'avance', month, date, amount: amountParam(b.amount), source, reason }));
   });
 
   router.post('/staff/:id/payments', manager, (req, res) => {
@@ -257,8 +258,8 @@ module.exports = function staffRoutes(db, { mailer }) {
     const staff = staffRow(req.params.id);
     const b = req.body || {};
     const saleId = b.saleId ? Number(b.saleId) : null;
-    const expenseId = b.expenseId ? Number(b.expenseId) : null;
-    if (!saleId === !expenseId) fail(400, 'Choisissez un crédit ou une dépense.');
+    const expenseId = null; // money given to an agent is an advance (with its reason), not a deduction
+    if (!saleId) fail(400, 'Choisissez un crédit.');
     const month = monthParam(b.month, 'Le mois') || currentMonth(db);
     const note = str(b.note, 'La remarque', { required: false, max: 200 }) || null;
     const id = transaction(db, () => {

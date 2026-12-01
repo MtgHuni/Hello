@@ -477,6 +477,11 @@ module.exports = function shiftRoutes(db) {
     const shift = getOwnShift(req, { late: true });
     const payment = req.body?.payment ?? 'credit';
     if (payment === 'paid') fail(400, 'Les ventes payées ne se saisissent pas : les index les comptent.', 'paid');
+    // « Accordé par » is required as soon as the station has agents (a form resent unchanged is let through).
+    const resent = req.body?.clientRef && db.prepare('SELECT 1 FROM sales WHERE client_ref = ?').get(String(req.body.clientRef));
+    if (!resent && !req.body?.staffId && db.prepare("SELECT 1 FROM staff WHERE left_on IS NULL OR left_on >= date('now', 'localtime')").get()) {
+      fail(400, 'Choisissez qui a accordé le crédit.', 'granted_by');
+    }
     const sale = createSale(db, shift, { ...(req.body || {}), payment, source: 'attendant', userId: req.user.id });
     lateEntry(req, shift, 'sales', sale);
     const balance = customerBalance(db, sale.customer_id);
