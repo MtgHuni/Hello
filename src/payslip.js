@@ -8,6 +8,8 @@ const { deductionLabel } = require('./deductions');
 const SOURCE = { espèces: 'Espèces', 'mobile money': 'Mobile money' };
 const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift_id}` : SOURCE[e.source] || e.source);
 
+const advanceReason = (e) => (e.description?.startsWith('Avance à ') ? e.description.slice(e.description.indexOf(' : ') + 3) : '');
+
 function payslipPdf({ staff, sheet, activity, stationName, now }) {
   const month = monthLabel(sheet.month);
   const report = new Report({
@@ -26,18 +28,19 @@ function payslipPdf({ staff, sheet, activity, stationName, now }) {
   if (sheet.carried > 0.005) report.line('Reste dû du mois d’avant', fmt.money(sheet.carried));
   if (sheet.carried < -0.005) report.line('Avancé en trop le mois d’avant', fmt.money(-sheet.carried), { color: COLORS.BAD });
 
-  const columns = [{ label: 'Date', width: 1 }, { label: 'D’où', width: 2 }, { label: 'Montant', align: 'right', width: 1 }];
-  for (const [title, list, total, empty] of [
-    ['Avances', sheet.advances, sheet.advanced, 'Aucune avance ce mois.'],
-    ['Paiements', sheet.payments, sheet.paid, 'Aucun paiement ce mois.'],
-  ]) {
-    report.section(title);
-    report.table(
-      columns,
-      list.map((e) => [fmt.date(e.expense_date), sourceLabel(e), fmt.money(e.amount)]),
-      { totals: list.length > 1 ? [['Total', '', fmt.money(total)]] : [], empty },
-    );
-  }
+  // An advance's reason: what follows « Avance à <agent> : » (money given to the agent for something).
+  report.section('Avances');
+  report.table(
+    [{ label: 'Date', width: 1 }, { label: 'Motif', width: 2.4 }, { label: 'D’où', width: 1.6 }, { label: 'Montant', align: 'right', width: 1 }],
+    sheet.advances.map((e) => [fmt.date(e.expense_date), advanceReason(e) || '—', sourceLabel(e), fmt.money(e.amount)]),
+    { totals: sheet.advances.length > 1 ? [['Total', '', '', fmt.money(sheet.advanced)]] : [], empty: 'Aucune avance ce mois.' },
+  );
+  report.section('Paiements');
+  report.table(
+    [{ label: 'Date', width: 1 }, { label: 'D’où', width: 2 }, { label: 'Montant', align: 'right', width: 1 }],
+    sheet.payments.map((e) => [fmt.date(e.expense_date), sourceLabel(e), fmt.money(e.amount)]),
+    { totals: sheet.payments.length > 1 ? [['Total', '', fmt.money(sheet.paid)]] : [], empty: 'Aucun paiement ce mois.' },
+  );
 
   if (sheet.deductions.length) {
     report.section('Retenues');
@@ -68,4 +71,4 @@ function payslipPdf({ staff, sheet, activity, stationName, now }) {
   return report.finish();
 }
 
-module.exports = { payslipPdf };
+module.exports = { payslipPdf, advanceReason };

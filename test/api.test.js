@@ -2999,6 +2999,11 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.strictEqual((await admin('POST', `/api/shifts/${open.id}/expenses`, { category: 'Avance à un agent', amount: 8, description: 'Sans agent' })).status, 400);
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].advanced, 38);
+  // The payslip shows each advance with its reason.
+  const slipAdv = (await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1');
+  assert.match(slipAdv, /\(Motif\)/);
+  assert.match(slipAdv, /\(Cr\\351dit t\\351l\\351phone\)/);
+  assert.match(slipAdv, /\(Achat de carburant pour le groupe\)/);
 });
 
 test('crédit : « Accordé par » l’agent choisi, sinon celui du compte qui le saisit', async () => {
