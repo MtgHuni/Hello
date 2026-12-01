@@ -141,3 +141,17 @@ export function voucherButton(label, onImage) {
   );
   return btn;
 }
+
+// A form's voucher (« bon de sortie »), optional: the button, the photo taken shown below; `value` is the
+// base64 JPEG or null. Used as a field: { type: 'node', name: 'voucher', full: true, node: picker.node }.
+export function voucherPicker() {
+  const picker = { value: null };
+  const thumb = h('img', { class: 'voucher-thumb', alt: 'Bon de sortie', hidden: true });
+  const take = voucherButton('Photo du bon de sortie', (base64) => {
+    picker.value = base64;
+    thumb.src = `data:image/jpeg;base64,${base64}`;
+    thumb.hidden = false;
+  });
+  picker.node = h('div', { class: 'stack voucher-pick' }, take, thumb);
+  return picker;
+}

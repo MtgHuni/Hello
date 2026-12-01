@@ -31,9 +31,9 @@ function payslipPdf({ staff, sheet, activity, vouchers = {}, stationName, now })
   // An advance's reason: what follows « Avance à <agent> : » (money given to the agent for something).
   report.section('Avances');
   report.table(
-    [{ label: 'Date', width: 1 }, { label: 'Motif', width: 2.4 }, { label: 'D’où', width: 1.6 }, { label: 'Montant', align: 'right', width: 1 }],
-    sheet.advances.map((e) => [fmt.date(e.expense_date), advanceReason(e) || '—', sourceLabel(e), fmt.money(e.amount)]),
-    { totals: sheet.advances.length > 1 ? [['Total', '', '', fmt.money(sheet.advanced)]] : [], empty: 'Aucune avance ce mois.' },
+    [{ label: 'Date', width: 1 }, { label: 'Motif', width: 2.4 }, { label: 'D’où', width: 1.6 }, { label: 'Bon de sortie', width: 1 }, { label: 'Montant', align: 'right', width: 1 }],
+    sheet.advances.map((e) => [fmt.date(e.expense_date), advanceReason(e) || '—', sourceLabel(e), e.voucher ? 'En annexe' : '—', fmt.money(e.amount)]),
+    { totals: sheet.advances.length > 1 ? [['Total', '', '', '', fmt.money(sheet.advanced)]] : [], empty: 'Aucune avance ce mois.' },
   );
   report.section('Paiements');
   report.table(
@@ -69,8 +69,8 @@ function payslipPdf({ staff, sheet, activity, vouchers = {}, stationName, now })
       { totals: activity.credits.length > 1 ? [['Total', `${activity.credits.length} crédits`, '', '', fmt.money(activity.creditTotal)]] : [], empty: 'Aucun crédit accordé ce mois.' },
     );
   }
-  // Each salary payment's voucher on a page of its own.
-  for (const e of sheet.payments) if (vouchers[e.id]) report.annex(`Bon de sortie · salaire · ${fmt.date(e.expense_date)} · ${fmt.money(e.amount)}`, vouchers[e.id]);
+  // Each advance's and salary payment's voucher on a page of its own.
+  for (const e of [...sheet.advances, ...sheet.payments]) if (vouchers[e.id]) report.annex(`Bon de sortie · ${e.pay_kind === 'avance' ? 'avance' : 'salaire'} · ${fmt.date(e.expense_date)} · ${fmt.money(e.amount)}`, vouchers[e.id]);
   return report.finish();
 }
 

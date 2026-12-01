@@ -120,7 +120,7 @@ module.exports = function staffRoutes(db, { mailer }) {
     autoKeep(staff);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
     const sheet = sheetOf(db, staff, month);
-    const vouchers = Object.fromEntries(sheet.payments.filter((e) => e.voucher).map((e) => [e.id, voucherOf(db, e.id)]));
+    const vouchers = Object.fromEntries([...sheet.advances, ...sheet.payments].filter((e) => e.voucher).map((e) => [e.id, voucherOf(db, e.id)]));
     const pdf = payslipPdf({ staff, sheet, activity: activityOf(db, staff, month), vouchers, stationName: getSettings(db).stationName });
     res.set('Content-Type', 'application/pdf');
     res.set('Content-Disposition', `attachment; filename="bulletin-${staff.id}-${month}.pdf"`);
@@ -234,7 +234,8 @@ module.exports = function staffRoutes(db, { mailer }) {
     const month = date.slice(0, 7);
     if (month < staff.pay_from) fail(400, `Rien n’est compté pour ${staff.name} avant ${monthLabel(staff.pay_from)}.`);
     const reason = str(b.reason, 'Le motif', { required: false, max: 200 }) || null;
-    res.status(201).json(payOut(req, staff, { kind: 'avance', month, date, amount: amountParam(b.amount), source, reason }));
+    const voucher = b.voucher ? voucherParam(b.voucher) : null;
+    res.status(201).json(payOut(req, staff, { kind: 'avance', month, date, amount: amountParam(b.amount), source, reason, voucher }));
   });
 
   router.post('/staff/:id/payments', manager, (req, res) => {
@@ -248,13 +249,13 @@ module.exports = function staffRoutes(db, { mailer }) {
     res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date: today(), amount: amountParam(b.amount), source, voucher }));
   });
 
-  // A salary payment's voucher attached afterwards (or replaced).
+  // A salary payment's or advance's voucher attached afterwards (or replaced).
   router.put('/staff/:id/operations/:expenseId/voucher', manager, (req, res) => {
     const staff = staffRow(req.params.id);
-    const e = db.prepare("SELECT * FROM expenses WHERE id = ? AND staff_id = ? AND pay_kind = 'salaire'").get(Number(req.params.expenseId), staff.id);
+    const e = db.prepare("SELECT * FROM expenses WHERE id = ? AND staff_id = ? AND pay_kind IN ('salaire', 'avance')").get(Number(req.params.expenseId), staff.id);
     if (!e) fail(404, 'Paiement introuvable.');
     keepVoucher(db, e.id, voucherParam(req.body?.voucher), req.user.id);
-    audit(db, req, { category: 'agents', action: 'salary_voucher', entity: 'expenses', id: e.id, summary: `Bon de sortie joint au salaire ${ofMonth(e.pay_month)} de ${staff.name} (${money(e.amount)})` });
+    audit(db, req, { category: 'agents', action: 'salary_voucher', entity: 'expenses', id: e.id, summary: `Bon de sortie joint ${e.pay_kind === 'avance' ? 'à l’avance' : `au salaire ${ofMonth(e.pay_month)}`} de ${staff.name} (${money(e.amount)})` });
     res.json({ ok: true });
   });
 
