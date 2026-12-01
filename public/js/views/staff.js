@@ -27,16 +27,6 @@ const monthsFrom = (first) => {
 };
 const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift_id}` : SOURCES.find(([v]) => v === e.source)?.[1] || e.source);
 const isZero = (n) => Math.abs(n) < 0.005;
-// A deduction movement: « Retenue : crédit de Marie du 12 sept. 2026 », « Rendu : … », « Pardonné : … ».
-const deductionLabel = (d) => {
-  const what = d.sale_id
-    ? `crédit de ${d.customer_name || 'un client'}${d.sale_day ? ` du ${fmt.date(d.sale_day)}` : ' (annulé)'}`
-    : `dépense ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}`;
-  if (d.reason === 'pardon') return `Pardonné : ${what}`;
-  if (d.reason === 'rendu') return `Rendu : ${what}`;
-  return `Retenue : ${what}`;
-};
-
 // What the month leaves: to pay, paid, or advanced too much; nothing yet before the first day.
 function netCell(sheet) {
   if (sheet.net < -0.005) return h('span', { class: 'variance-neg' }, `Avancé ${fmt.money(-sheet.net)}`);
@@ -81,7 +71,6 @@ export async function renderStaff(page, ctx) {
           { label: 'Reste d’avant', align: 'right', render: (a) => (isZero(a.sheet.carried) ? '—' : fmt.signedMoney(a.sheet.carried)) },
           { label: 'Avances', align: 'right', render: (a) => (a.sheet.advanced ? fmt.money(a.sheet.advanced) : '—') },
           { label: 'Payé', align: 'right', render: (a) => (a.sheet.paid ? fmt.money(a.sheet.paid) : '—') },
-          { label: 'Retenues', align: 'right', render: (a) => (isZero(a.sheet.deducted) ? '—' : a.sheet.deducted > 0 ? fmt.money(a.sheet.deducted) : `+${fmt.money(-a.sheet.deducted)}`) },
           {
             label: '',
             align: 'right',
@@ -148,16 +137,6 @@ function monthCard(s, m, current, reload) {
       Object.assign(row, { tabIndex: 0, role: 'button', onclick: () => operationMenu(s, e, reload), onkeydown: (k) => k.key === 'Enter' && operationMenu(s, e, reload) });
       return row;
     }),
-    // What is kept from the pay (−) or given back (+); touched, what is still kept can be forgiven.
-    m.deductions.map((d) => {
-      const row = line(deductionLabel(d), fmt.signedMoney(-d.amount));
-      const actions = deductionActions(s, d, reload);
-      if (flags.readonly || !actions.length) return row;
-      row.classList.add('clickable');
-      const open = () => actionSheet({ title: `${deductionLabel(d)} · ${fmt.money(d.amount)}`, actions });
-      Object.assign(row, { tabIndex: 0, role: 'button', onclick: open, onkeydown: (k) => k.key === 'Enter' && open() });
-      return row;
-    }),
     m.net < -0.005
       ? line('Avancé en trop', fmt.money(-m.net), { total: true, lost: true })
       : !current && m.due < 0.005 && m.net > 0.005
@@ -182,55 +161,8 @@ function activityList(a) {
   );
 }
 
-function deductionActions(s, d, reload) {
-  if (d.reason !== 'retenue' || d.forgiven) return [];
-  return [
-    d.kept > 0.005
-      ? {
-          label: 'Pardonner',
-          onClick: async () => {
-            if (!(await confirmDialog('Pardonner la retenue ?', `${deductionLabel(d)} · ${fmt.money(d.kept)}`, { confirmLabel: 'Pardonner' }))) return;
-            try {
-              await api.post(`/staff/${s.id}/deductions/forgive`, d.sale_id ? { saleId: d.sale_id } : { expenseId: d.expense_id });
-              toast('Retenue pardonnée.');
-              reload();
-            } catch (err) {
-              toast(err.message, 'error');
-            }
-          },
-        }
-      : null,
-    d.sale_id && canAdmin() ? { label: 'Changer d’agent', onClick: () => creditAgentDialog({ id: d.sale_id, staff_id: s.id }, reload) } : null,
-  ].filter(Boolean);
-}
-
 // The agents to choose from: those of this month's pay still there.
 const agentsList = async () => (await api.get('/staff')).agents.filter((a) => !a.left_on || a.left_on >= todayISO());
-
-// An expense kept from an agent's pay (the agent who entered it, by default; else chosen).
-export async function keepExpenseDialog(expense, reload) {
-  const agents = await agentsList();
-  if (!agents.length) return toast('Aucun agent.', 'error');
-  const ok = await formDialog({
-    title: 'Retenir sur un salaire',
-    fields: [
-      {
-        name: 'staffId',
-        label: 'Agent',
-        type: 'select',
-        required: true,
-        value: agents.find((a) => a.user_id === expense.user_id)?.id ?? '',
-        options: [['', 'Choisir…'], ...agents.map((a) => [a.id, a.name])],
-      },
-    ],
-    submitLabel: 'Retenir',
-    onSubmit: (d) => api.post(`/staff/${d.staffId}/deductions`, { expenseId: expense.id }),
-  });
-  if (ok) {
-    toast('Dépense retenue.');
-    reload?.();
-  }
-}
 
 // Who granted a credit (admin): an agent, or the record of the login that entered it.
 export async function creditAgentDialog(sale, reload) {

@@ -2192,126 +2192,6 @@ test('migration 32 : retenues des agents, agent d’un crédit', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('retenues : crédits d’un particulier de plus d’un mois, rendu, pardon, changement d’agent, dépense marquée', async () => {
-  const M = monthOf();
-  const agent = async (name) => (await gerant('POST', '/api/staff', { name, function: 'Pompiste', hiredOn: '2025-01-01', salary: 100, payFrom: monthOf(-2) })).data;
-  const kito = await agent('Kito');
-  const lina = await agent('Lina');
-  const sheet = async (who = kito) => (await gerant('GET', `/api/staff?month=${M}`)).data.agents.find((a) => a.id === who.id).sheet;
-  const shift = (await gerant('GET', '/api/shifts/current')).data;
-  const quick = async (name) => (await gerant('POST', '/api/customers/quick', { name })).data;
-  const sell = (customer, body) => gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: ctx.diesel.id, payment: 'credit', ...body });
-  const c = await quick('Client Retenue');
-  const first = (await sell(c, { amount: 10 })).data;
-  const second = (await sell(c, { amount: 5, grantCredit: true })).data;
-  // The admin says who granted them; another manager may not.
-  const chef = client();
-  await chef('POST', '/api/auth/login', { login: 'chef', password: 'gerant123' });
-  assert.strictEqual((await chef('PUT', `/api/staff/credits/${first.id}`, { staffId: kito.id })).data.code, 'admin_only');
-  for (const s of [first, second]) assert.strictEqual((await gerant('PUT', `/api/staff/credits/${s.id}`, { staffId: kito.id })).status, 200);
-  assert.strictEqual((await sheet()).deducted, 0, 'crédits récents : rien');
-
-  // The first one over a month old: every unpaid credit of the customer is kept.
-  db.prepare("UPDATE sales SET created_at = datetime('now', '-40 days') WHERE id = ?").run(first.id);
-  let s = await sheet();
-  assert.strictEqual(s.deducted, 15);
-  assert.deepStrictEqual(s.deductions.map((d) => [d.reason, d.amount, d.customer_name]), [['retenue', 10, 'Client Retenue'], ['retenue', 5, 'Client Retenue']]);
-  assert.strictEqual(s.net, round2(s.salary.amount + s.carried - s.advanced - s.paid - s.deducted));
-  // The customer pays 12 (the oldest first): given back to the agent.
-  assert.strictEqual((await gerant('POST', `/api/customers/${c.id}/payments`, { amount: 12, method: 'espèces' })).status, 201);
-  assert.strictEqual((await sheet()).deducted, 3);
-  // Forgiven: nothing kept, and never again.
-  const awa = client();
-  await awa('POST', '/api/auth/login', { login: 'awa', password: 'actionnaire2' });
-  assert.strictEqual((await awa('POST', `/api/staff/${kito.id}/deductions/forgive`, { saleId: second.id })).data.code, 'read_only');
-  assert.strictEqual((await gerant('POST', `/api/staff/${kito.id}/deductions/forgive`, { saleId: second.id })).status, 200);
-  assert.strictEqual((await sheet()).deducted, 0);
-  assert.strictEqual((await sheet()).deducted, 0, 'pas repris au calcul suivant');
-
-  // Another customer's old credit, then given to another agent: back to the first, kept from the second.
-  const c2 = await quick('Client Retenue 2');
-  const third = (await sell(c2, { amount: 6 })).data;
-  await gerant('PUT', `/api/staff/credits/${third.id}`, { staffId: kito.id });
-  db.prepare("UPDATE sales SET created_at = datetime('now', '-40 days') WHERE id = ?").run(third.id);
-  assert.strictEqual((await sheet()).deducted, 6);
-  await gerant('PUT', `/api/staff/credits/${third.id}`, { staffId: lina.id });
-  assert.deepStrictEqual([(await sheet()).deducted, (await sheet(lina)).deducted], [0, 6]);
-
-  // Never kept: a credit older than the agent's first month in the app, a subscriber's credit.
-  const paul = (await gerant('GET', `/api/staff?month=${M}`)).data.agents.find((a) => a.name === 'Paul');
-  const c3 = await quick('Client Retenue 3');
-  const before = (await sell(c3, { amount: 7 })).data;
-  await gerant('PUT', `/api/staff/credits/${before.id}`, { staffId: paul.id });
-  db.prepare("UPDATE sales SET created_at = datetime('now', '-40 days') WHERE id = ?").run(before.id);
-  assert.strictEqual((await sheet(paul)).deducted, 0, 'avant « Paie depuis »');
-  const subscriber = (await gerant('POST', '/api/customers', { type: 'account', name: 'Abonné Retenue' })).data;
-  const sub = (await sell(subscriber, { amount: 9 })).data;
-  await gerant('PUT', `/api/staff/credits/${sub.id}`, { staffId: lina.id });
-  db.prepare("UPDATE sales SET created_at = datetime('now', '-40 days') WHERE id = ?").run(sub.id);
-  assert.strictEqual((await sheet(lina)).deducted, 6, 'pas un abonné');
-
-  // An expense marked: kept once; its amount corrected, the difference; cancelled, given back.
-  const exp = (await gerant('POST', `/api/shifts/${shift.id}/expenses`, { category: 'Fournitures', amount: 8, description: 'Seau' })).data;
-  db.prepare("UPDATE expenses SET created_at = datetime('now', '-2 hours') WHERE id = ?").run(exp.id); // entered earlier
-  assert.strictEqual((await gerant('POST', `/api/staff/${kito.id}/deductions`, { expenseId: exp.id })).status, 201);
-  assert.strictEqual((await gerant('POST', `/api/staff/${lina.id}/deductions`, { expenseId: exp.id })).status, 409, 'une seule fois');
-  assert.strictEqual((await sheet()).deducted, 8);
-  const slip = (await gerant('GET', `/api/staff/${kito.id}/payslip.pdf?month=${M}`)).raw.toString('latin1');
-  assert.ok(slip.includes('(Retenues)'));
-  assert.strictEqual((await gerant('PUT', `/api/shifts/${shift.id}/expenses/${exp.id}`, { amount: 10 })).status, 200);
-  assert.strictEqual((await sheet()).deducted, 10);
-  assert.strictEqual((await gerant('DELETE', `/api/shifts/${shift.id}/expenses/${exp.id}`)).status, 204);
-  assert.strictEqual((await sheet()).deducted, 0);
-  assert.ok((await gerant('GET', '/api/audit?category=agents')).data.some((a) => a.action === 'staff_deduction_forgiven'));
-});
-
-test('retenues : le numéro d’une ligne annulée repris par une autre ne la fait pas retenir ; pardon puis le bon agent', async () => {
-  const M = monthOf();
-  const agents = (await gerant('GET', `/api/staff?month=${M}`)).data.agents;
-  const kito = agents.find((a) => a.name === 'Kito');
-  const lina = agents.find((a) => a.name === 'Lina');
-  const sheet = async (who) => (await gerant('GET', `/api/staff?month=${M}`)).data.agents.find((a) => a.id === who.id).sheet;
-  const deducted = async () => [(await sheet(kito)).deducted, (await sheet(lina)).deducted];
-  const shift = (await gerant('GET', '/api/shifts/current')).data;
-  const before = await deducted();
-
-  // A marked expense cancelled: the next expense takes its number (an advance here), and is not kept.
-  const exp = (await gerant('POST', `/api/shifts/${shift.id}/expenses`, { category: 'Fournitures', amount: 8, description: 'Balai' })).data;
-  db.prepare("UPDATE expenses SET created_at = datetime('now', '-1 hour') WHERE id = ?").run(exp.id); // entered earlier
-  assert.strictEqual((await gerant('POST', `/api/staff/${lina.id}/deductions`, { expenseId: exp.id })).status, 201);
-  assert.strictEqual((await gerant('DELETE', `/api/shifts/${shift.id}/expenses/${exp.id}`)).status, 204);
-  const advance = (await gerant('POST', `/api/staff/${lina.id}/advances`, { amount: 50, source: 'espèces' })).data;
-  assert.strictEqual(advance.id, exp.id, 'même numéro');
-  assert.deepStrictEqual(await deducted(), before);
-
-  // A kept credit cancelled: a recent credit with its number is not kept.
-  const quick = async (name) => (await gerant('POST', '/api/customers/quick', { name })).data;
-  const sell = (customer, body) => gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: customer.id, productId: ctx.diesel.id, payment: 'credit', ...body });
-  const old = (await sell(await quick('Client Numéro'), { amount: 4 })).data;
-  await gerant('PUT', `/api/staff/credits/${old.id}`, { staffId: kito.id });
-  db.prepare("UPDATE sales SET created_at = datetime('now', '-40 days') WHERE id = ?").run(old.id);
-  assert.strictEqual((await sheet(kito)).deducted, before[0] + 4);
-  assert.strictEqual((await gerant('DELETE', `/api/shifts/${shift.id}/sales/${old.id}`)).status, 204);
-  const fresh = (await sell(await quick('Client Récent'), { amount: 3 })).data;
-  assert.strictEqual(fresh.id, old.id, 'même numéro');
-  await gerant('PUT', `/api/staff/credits/${fresh.id}`, { staffId: lina.id });
-  assert.deepStrictEqual(await deducted(), before);
-
-  // Marked for the wrong agent: forgiven, then marked for the right one; never again for the first.
-  const seau = (await gerant('POST', `/api/shifts/${shift.id}/expenses`, { category: 'Fournitures', amount: 6, description: 'Seau neuf' })).data;
-  await gerant('POST', `/api/staff/${kito.id}/deductions`, { expenseId: seau.id });
-  assert.strictEqual((await gerant('POST', `/api/staff/${kito.id}/deductions/forgive`, { expenseId: seau.id })).status, 200);
-  assert.strictEqual((await gerant('POST', `/api/staff/${kito.id}/deductions`, { expenseId: seau.id })).status, 409, 'pardonnée à Kito');
-  assert.strictEqual((await gerant('POST', `/api/staff/${lina.id}/deductions`, { expenseId: seau.id })).status, 201);
-  assert.deepStrictEqual(await deducted(), [before[0], before[1] + 6]);
-  const line = (await sheet(lina)).deductions.find((d) => d.expense_id === seau.id);
-  assert.strictEqual(line.kept, 6, 'ce qui est encore retenu');
-  // Nothing kept: nothing to forgive.
-  assert.strictEqual((await gerant('POST', `/api/staff/${kito.id}/deductions/forgive`, { saleId: 99999 })).status, 409);
-  assert.strictEqual((await gerant('POST', `/api/staff/${lina.id}/deductions/forgive`, { saleId: fresh.id })).status, 409);
-  assert.deepStrictEqual(await deducted(), [before[0], before[1] + 6]);
-});
-
 test('les PDF portent le logo MTG, sans les carrés vert et rouge', () => {
   const { Report } = require('../src/pdfReport');
   const text = new Report({ title: 'Essai', stationName: 'Station', heading: 'Essai' }).finish().toString('latin1');
@@ -2329,8 +2209,6 @@ test('les mails : le logo MTG sans la bande verte et rouge', () => {
 });
 
 test('tableau de bord : valeur de la station (argent, carburant au prix d’achat, moins ce qu’elle doit, sans les crédits clients)', async () => {
-  // The deduction tests aged credits of the open shift; a real shift's sales are never older than its opening.
-  db.prepare("UPDATE sales SET created_at = (SELECT opened_at FROM shifts WHERE id = sales.shift_id) WHERE shift_id IN (SELECT id FROM shifts WHERE status = 'open') AND created_at < (SELECT opened_at FROM shifts WHERE id = sales.shift_id)").run();
   const total = (o) => round2(Object.values(o).reduce((t, x) => t + (x || 0), 0));
   const salaries = (await gerant('GET', '/api/staff')).data.totals.net;
   const dash = (await gerant('GET', '/api/dashboard')).data;
