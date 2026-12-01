@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, fmt, flags, edit, adminEdit, canAdmin, pageHeader, cardHeader, kpi, badge, button, table, field, formDialog, confirmDialog, actionSheet, toast, todayISO, setContent, shareButton } from '../ui.js';
+import { h, fmt, flags, edit, adminEdit, canAdmin, pageHeader, cardHeader, kpi, badge, button, table, field, formDialog, confirmDialog, actionSheet, toast, todayISO, setContent, shareButton, buttonRow } from '../ui.js';
 import { icon } from '../icons.js';
 
 // Agents: the pay of a month (#/agents) and each agent's record (#/agents/<id>). An advance or a
@@ -114,6 +114,7 @@ export async function renderStaffDetail(page, ctx) {
       line('Paie depuis', capital(monthLabel(s.pay_from))),
       data.salaries.length > 1 ? data.salaries.map((x) => line(`Dès ${monthLabel(x.from_month)}`, fmt.money(x.amount))) : null,
     ),
+    toDecideCard(s, data.toDecide, data.months[0]?.month, reload),
     data.months.map((m, i) => monthCard(s, m, i === 0, reload)),
   );
 }
@@ -177,6 +178,52 @@ function monthCard(s, m, current, reload) {
         ? line('Reporté au mois suivant', fmt.money(m.net), { total: true })
         : line('Net à payer', fmt.money(current ? m.net : m.due), { total: true }),
     activityList(m.activity),
+  );
+}
+
+// The credits over a month old the agent granted, still owed: kept from the pay (the amount can be
+// lowered), or not; once decided, the credit leaves the list.
+function toDecideCard(s, list, month, reload) {
+  if (!list?.length) return null;
+  const keep = async (c) => {
+    const ok = await formDialog({
+      title: `Retenir · ${c.customer_name}`,
+      grid: false,
+      fields: [{ name: 'amount', label: 'Montant retenu ($)', type: 'number', step: '0.01', min: '0.01', max: String(c.left), required: true, value: c.left.toFixed(2) }],
+      submitLabel: 'Retenir',
+      onSubmit: (d) => api.post(`/staff/${s.id}/deductions`, { saleId: c.id, amount: Number(d.amount), month }),
+    });
+    if (ok) {
+      toast('Retenue enregistrée');
+      reload();
+    }
+  };
+  const skip = async (c) => {
+    if (!(await confirmDialog('Ne pas retenir ?', `${c.customer_name} · ${fmt.money(c.left)}`, { confirmLabel: 'Ne pas retenir' }))) return;
+    try {
+      await api.post(`/staff/${s.id}/deductions/skip`, { saleId: c.id });
+      toast('Pas de retenue');
+      reload();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  return h(
+    'section',
+    { class: 'card section' },
+    cardHeader('Retenues à décider', `${list.length} crédit${list.length > 1 ? 's' : ''} de plus d’un mois`),
+    h(
+      'ul',
+      { class: 'decide-list' },
+      list.map((c) =>
+        h(
+          'li',
+          {},
+          h('div', { class: 'summary-line' }, h('span', {}, h('strong', {}, c.customer_name), h('span', { class: 'muted' }, ` · ${fmt.date(c.created_at)} · ${c.product_name} ${fmt.liters(c.liters)}`)), h('strong', { class: 'num' }, fmt.money(c.left))),
+          edit(buttonRow([button('Retenir', () => keep(c)), button('Ne pas retenir', () => skip(c), { variant: 'secondary' })])),
+        ),
+      ),
+    ),
   );
 }
 

@@ -534,6 +534,16 @@ CREATE TABLE IF NOT EXISTS rents (
   PRIMARY KEY (customer_id, from_month)
 );
 
+-- A credit over a month old the manager chose not to keep from the agent who granted it (version 40).
+CREATE TABLE IF NOT EXISTS deduction_skips (
+  staff_id   INTEGER NOT NULL REFERENCES staff(id),
+  sale_id    INTEGER NOT NULL,
+  source_at  TEXT NOT NULL,
+  user_id    INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (staff_id, sale_id, source_at)
+);
+
 -- A paper attached to an expense (version 38: the landlord's voucher, « bon de sortie », with a rent
 -- payment): a JPEG reduced on the phone, kept in the base so the backups carry it.
 CREATE TABLE IF NOT EXISTS expense_files (
@@ -684,7 +694,7 @@ const MIGRATIONS = [
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 39;
+const SCHEMA_VERSION = 40;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
@@ -907,6 +917,11 @@ function openDb(file) {
     // Credit sales only earn their combos once paid: recompute every balance.
     const { refreshCustomer } = require('./loyalty');
     for (const { id } of db.prepare('SELECT id FROM customers').all()) refreshCustomer(db, id);
+  }
+  if (version < 40) {
+    // Version 40: every credit names the agent who granted it; the older ones, the agent of the login that entered them.
+    db.exec(`UPDATE sales SET staff_id = (SELECT st.id FROM staff st WHERE st.user_id = sales.user_id)
+      WHERE staff_id IS NULL AND user_id IS NOT NULL AND EXISTS (SELECT 1 FROM staff st WHERE st.user_id = sales.user_id)`);
   }
   if (version < 36) {
     // Version 36: a closed shift's change and francs went to the next shift.

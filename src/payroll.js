@@ -104,8 +104,8 @@ function payroll(db, month) {
   };
 }
 
-// What the agent did in a month: the credits they granted (theirs by `sales.staff_id`, else by the
-// login that entered them, a credit paid at the pump since included) and the expenses they entered
+// What the agent did in a month: the credits they granted (`sales.staff_id`, « Accordé par », a credit
+// paid at the pump since included) and the expenses they entered
 // (their own pay left out). Shown on their record, month by month.
 function activityOf(db, staff, month) {
   const credits = db
@@ -113,11 +113,11 @@ function activityOf(db, staff, month) {
       `SELECT s.id, s.created_at, s.amount, s.liters, s.kind, s.shift_id, c.name AS customer_name, p.name AS product_name
        FROM sales s JOIN customers c ON c.id = s.customer_id JOIN products p ON p.id = s.product_id
        WHERE (s.kind = 'credit' OR s.settled_ref IS NOT NULL)
-         AND (s.staff_id = ? OR (s.staff_id IS NULL AND ? IS NOT NULL AND s.user_id = ?))
+         AND s.staff_id = ?
          AND strftime('%Y-%m', s.created_at, 'localtime') = ?
        ORDER BY s.created_at, s.id`,
     )
-    .all(staff.id, staff.user_id, staff.user_id, month);
+    .all(staff.id, month);
   const expenses = staff.user_id
     ? db
         .prepare(
