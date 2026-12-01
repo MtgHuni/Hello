@@ -249,7 +249,10 @@ module.exports = function staffRoutes(db, { mailer }) {
     const source = oneOf(b.source, 'D’où sort l’argent', [...SOURCES, PAID_BEFORE]);
     // The voucher (« bon de sortie »), when there is one.
     const voucher = b.voucher ? voucherParam(b.voucher) : null;
-    res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date: today(), amount: amountParam(b.amount), source, voucher }));
+    // From the shift's money: today; else the day it was paid, never after today.
+    const date = source === 'poste' ? today() : dateParam(b.date, 'La date') || today();
+    if (date > today()) fail(400, 'La date ne peut pas être après aujourd’hui.');
+    res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date, amount: amountParam(b.amount), source, voucher }));
   });
 
   // A salary payment's or advance's voucher attached afterwards (or replaced).
