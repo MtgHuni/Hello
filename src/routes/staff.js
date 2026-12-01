@@ -56,7 +56,24 @@ module.exports = function staffRoutes(db, { mailer }) {
   const autoKeep = (staff) => {
     const month = openMonth(staff);
     if (month < staff.pay_from || (staff.left_on && staff.left_on < `${month}-01`)) return;
-    transaction(db, () => autoDeductions(db, staff, month));
+    transaction(db, () => {
+      moveStranded(staff, month);
+      autoDeductions(db, staff, month);
+    });
+  };
+  // A deduction put on a month whose salary was already paid is never kept: it goes to the month still open.
+  const moveStranded = (staff, month) => {
+    const months = db
+      .prepare(
+        "SELECT DISTINCT pay_month FROM staff_deductions WHERE staff_id = ? AND manual = 1 AND reason = 'retenue' AND refund_of IS NULL AND covered_at IS NULL AND pay_month < ?",
+      )
+      .all(staff.id, month);
+    for (const { pay_month } of months) {
+      if (!paidMonth(sheetOf(db, staff, pay_month))) continue;
+      db.prepare(
+        "UPDATE staff_deductions SET pay_month = ? WHERE staff_id = ? AND manual = 1 AND reason = 'retenue' AND refund_of IS NULL AND covered_at IS NULL AND pay_month = ?",
+      ).run(month, staff.id, pay_month);
+    }
   };
 
   // A login linked to an agent: the credits it entered with nobody named become theirs (« Accordé par »).
