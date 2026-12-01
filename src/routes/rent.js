@@ -33,10 +33,18 @@ module.exports = function rentRoutes(db) {
   };
   const needLandlord = () => landlordRow() || fail(400, 'Ajoutez d’abord le propriétaire.', 'no_landlord');
   const before = (id) => db.prepare('SELECT id, created_at, amount, note FROM old_debts WHERE customer_id = ? ORDER BY created_at, id').all(id);
+  // Every fuel credit the landlord took, newest first, with its month.
+  const fuelOf = (id) =>
+    db
+      .prepare(
+        `SELECT s.id, s.created_at, s.shift_id, s.liters, s.unit_price, s.amount, p.name AS product_name, strftime('%Y-%m', s.created_at, 'localtime') AS month
+         FROM sales s JOIN products p ON p.id = s.product_id WHERE s.customer_id = ? AND s.kind = 'credit' ORDER BY s.created_at DESC, s.id DESC`,
+      )
+      .all(id);
   const state = (month) => {
     const c = landlordRow();
-    if (!c) return { month, landlord: null, rents: [], sheet: null, before: [] };
-    return { month, landlord: c, rents: rentsOf(db, c.id), sheet: rentSheet(db, c.id, month), before: before(c.id) };
+    if (!c) return { month, landlord: null, rents: [], sheet: null, before: [], fuel: [] };
+    return { month, landlord: c, rents: rentsOf(db, c.id), sheet: rentSheet(db, c.id, month), before: before(c.id), fuel: fuelOf(c.id) };
   };
 
   router.get('/rent', manager, (req, res) => res.json(state(monthParam(req.query.month))));
