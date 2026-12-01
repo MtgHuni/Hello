@@ -2907,6 +2907,15 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   assert.strictEqual((await admin('PUT', `/api/rent/lines/${prev}`, { amount: 450, from: month })).status, 404);
   st = (await admin('DELETE', `/api/rent/lines/${month}?month=${month}`)).data;
   assert.deepStrictEqual(st.rents, []);
+
+  // The whole landlord removed: with fuel taken, their record stays (« Interne »); without anything, it goes.
+  st = (await admin('DELETE', `/api/rent/landlord?month=${month}`)).data;
+  assert.deepStrictEqual([st.landlord, st.kept], [null, true]);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM old_debts WHERE customer_id = ?').get(existing).n, 0);
+  const alone = (await admin('PUT', '/api/rent/landlord', { name: 'Bailleur Seul', month })).data.landlord;
+  st = (await admin('DELETE', `/api/rent/landlord?month=${month}`)).data;
+  assert.deepStrictEqual([st.landlord, st.kept], [null, false]);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM customers WHERE id = ?').get(alone.id).n, 0);
 });
 
 test('retenues saisies à la main : un crédit accordé ou une dépense saisie, retirée ensuite', async () => {

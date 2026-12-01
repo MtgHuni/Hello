@@ -83,6 +83,28 @@ module.exports = function rentRoutes(db) {
     res.json(state(monthParam(b.month)));
   });
 
+  // The landlord removed with everything of the rent: rent lines, fuel before the app, the setting; their
+  // record too when nothing else is on it (fuel credits stay with their shifts, the record then stays « Interne »).
+  router.delete('/rent/landlord', requireAdmin, (req, res) => {
+    const c = needLandlord();
+    let kept = false;
+    transaction(db, () => {
+      const was = { landlord: c, rents: rentsOf(db, c.id), before: before(c.id) };
+      db.prepare('DELETE FROM rents WHERE customer_id = ?').run(c.id);
+      db.prepare('DELETE FROM old_debts WHERE customer_id = ?').run(c.id);
+      db.prepare("DELETE FROM settings WHERE key = 'rent_landlord'").run();
+      const used =
+        db.prepare('SELECT (SELECT COUNT(*) FROM sales WHERE customer_id = ?) + (SELECT COUNT(*) FROM payments WHERE customer_id = ?) + (SELECT COUNT(*) FROM purchase_requests WHERE customer_id = ?) + (SELECT COUNT(*) FROM users WHERE customer_id = ?) AS n').get(c.id, c.id, c.id, c.id).n;
+      if (used) kept = true;
+      else {
+        for (const t of ['mail_log', 'customer_mail_prefs', 'customer_price_deltas', 'mail_tokens']) db.prepare(`DELETE FROM ${t} WHERE customer_id = ?`).run(c.id);
+        db.prepare('DELETE FROM customers WHERE id = ?').run(c.id);
+      }
+      audit(db, req, { category: 'clients', action: 'landlord_removed', entity: 'customers', id: c.id, summary: `Propriétaire ${c.name} supprimé${kept ? ' (sa fiche client reste, avec son carburant pris)' : ''}`, before: was });
+    });
+    res.json({ ...state(monthParam(req.query.month)), kept });
+  });
+
   // A rent from a month on (0 ends it).
   router.put('/rent', requireAdmin, (req, res) => {
     const c = needLandlord();
