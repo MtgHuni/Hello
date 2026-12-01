@@ -873,6 +873,18 @@ export async function addTest(ctx, shift, reload) {
 export async function addExpense(ctx, shift, reload) {
   const clientRef = newRef();
   const payTo = nameChips(ctx.state.settings.supplierNames);
+  // « Avance à un agent »: the money given to an agent, counted as an advance on their pay.
+  const agents = ctx.state.settings.agents || [];
+  const ADVANCE = 'Avance à un agent';
+  const categories = [...ctx.state.settings.expenseCategories.map((c) => [c, c]), ...(agents.length ? [[ADVANCE, ADVANCE]] : [])];
+  const onCategory = (e) => {
+    const form = e.target.form;
+    const advance = e.target.value === ADVANCE;
+    form.elements.staffId.closest('.field').hidden = !advance;
+    form.elements.staffId.required = advance;
+    form.elements.beneficiary.closest('.field').hidden = advance;
+    form.elements.description.closest('.field').querySelector('.field-label').textContent = advance ? 'Motif' : 'Description';
+  };
   const ok = await formDialog({
     autofocus: true,
     title: 'Dépense payée en caisse',
@@ -880,12 +892,20 @@ export async function addExpense(ctx, shift, reload) {
     grid: false,
     fields: [
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
-      { name: 'category', label: 'Catégorie', type: 'select', options: ctx.state.settings.expenseCategories.map((c) => [c, c]), value: 'Fournitures' },
+      { name: 'category', label: 'Catégorie', type: 'select', options: categories, value: 'Fournitures', onInput: onCategory },
+      { name: 'staffId', label: 'Donné à', type: 'select', hidden: true, options: [['', 'Choisir…'], ...agents.map((a) => [a.id, a.name])] },
       { name: 'description', label: 'Description', required: true, placeholder: 'Ex. : eau, ampoule, transport…' },
       { name: 'beneficiary', label: 'Payé à', placeholder: 'Facultatif', onInput: payTo.onInput },
       payTo.node,
     ],
-    onSubmit: (d) => confirmPayment((x) => api.post(`/shifts/${shift.id}/expenses`, { ...d, clientRef, ...x }, { queue: `Dépense · ${d.description} · ${fmt.money(Number(d.amount))}` })),
+    onSubmit: (d) => {
+      if (d.category === ADVANCE) {
+        const to = agents.find((a) => String(a.id) === String(d.staffId));
+        return api.post(`/shifts/${shift.id}/expenses`, { category: ADVANCE, staffId: Number(d.staffId), amount: d.amount, description: d.description, clientRef }, { queue: `Avance · ${to?.name || ''} · ${fmt.money(Number(d.amount))}` });
+      }
+      const { staffId, ...rest } = d;
+      return confirmPayment((x) => api.post(`/shifts/${shift.id}/expenses`, { ...rest, clientRef, ...x }, { queue: `Dépense · ${d.description} · ${fmt.money(Number(d.amount))}` }));
+    },
   });
   if (ok?.queued) return queued(reload);
   if (ok) {

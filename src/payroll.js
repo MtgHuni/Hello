@@ -118,17 +118,8 @@ function activityOf(db, staff, month) {
        ORDER BY s.created_at, s.id`,
     )
     .all(staff.id, month);
-  const expenses = staff.user_id
-    ? db
-        .prepare(
-          `SELECT id, created_at, expense_date, amount, category, description, beneficiary, shift_id FROM expenses
-           WHERE user_id = ? AND staff_id IS NULL AND strftime('%Y-%m', created_at, 'localtime') = ?
-           ORDER BY created_at, id`,
-        )
-        .all(staff.user_id, month)
-    : [];
   const sum = (rows) => round(rows.reduce((t, r) => t + r.amount, 0));
-  return { credits, creditTotal: sum(credits), expenses, expenseTotal: sum(expenses) };
+  return { credits, creditTotal: sum(credits) };
 }
 
 module.exports = { FUNCTIONS, monthLabel, ofMonth, addMonths, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf };
