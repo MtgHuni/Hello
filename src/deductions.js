@@ -12,7 +12,7 @@ const DEDUCTION_METHOD = 'retenue sur salaire';
 function deductionLines(db, staffId, month) {
   return db
     .prepare(
-      `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.covered_at, d.refund_of,
+      `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.covered_at, d.refund_of, d.auto,
          c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount,
          e.description AS expense_description, e.expense_date AS expense_day, e.amount AS expense_amount
        FROM staff_deductions d
@@ -42,15 +42,13 @@ function deductionSources(db, staff) {
   const credits = db
     .prepare(
       `SELECT s.id, s.created_at, s.amount, s.customer_id, c.name AS customer_name, p.name AS product_name, s.liters,
-         date(s.created_at, 'localtime', '+1 month') < date('now', 'localtime') AS old,
-         EXISTS (SELECT 1 FROM deduction_skips k WHERE k.staff_id = ? AND k.sale_id = s.id AND k.source_at = s.created_at
-           AND k.created_at > datetime('now', '-1 month')) AS skipped
+         date(s.created_at, 'localtime', '+1 month') < date('now', 'localtime') AS old
        FROM sales s JOIN customers c ON c.id = s.customer_id JOIN products p ON p.id = s.product_id
        WHERE s.kind = 'credit' AND NOT c.internal AND c.type != 'account'
          AND s.staff_id = ?
        ORDER BY s.created_at DESC, s.id DESC`,
     )
-    .all(staff.id, staff.id);
+    .all(staff.id);
   const unpaid = new Map();
   for (const customerId of new Set(credits.map((c) => c.customer_id))) {
     for (const item of creditAllocation(db, customerId)) if (!item.old) unpaid.set(item.id, item.unpaid);
@@ -70,9 +68,8 @@ function deductionSources(db, staff) {
         .map((e) => ({ ...e, left: round(e.amount - keptOn(db, { expenseId: e.id, at: e.created_at })) }))
         .filter((e) => e.left > 0.005)
     : [];
-  // Over a month old, still owed, not kept nor set aside: the manager decides, keep or not.
-  const toDecide = creditRows.filter((c) => c.old && !c.skipped && c.left >= c.unpaid - 0.005);
-  return { credits: creditRows, expenses, toDecide };
+  // Every credit still owed and not kept yet, at once (those over a month old are kept by themselves).
+  return { credits: creditRows, expenses, toKeep: creditRows };
 }
 
 // The source checked and what can still be kept on it.
@@ -174,4 +171,35 @@ function unsettle(db, deduction) {
   if (back) fail(409, 'Le client a déjà payé une partie de ce crédit : la retenue ne se retire plus.');
 }
 
-module.exports = { deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, syncRefunds, coveredOutstanding, coveredSales, unsettle, DEDUCTION_METHOD };
+// A credit over a month old, still owed and not kept, is kept by itself on the month still open, unless it
+// was forgiven for that month. A deduction not covered yet shrinks when the customer pays first.
+function autoDeductions(db, staff, month) {
+  // Customer paid before the salary: an uncovered deduction never keeps more than is still owed.
+  const open = db
+    .prepare(
+      `SELECT d.id, d.amount, d.sale_id, d.source_at, s.customer_id FROM staff_deductions d JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at
+       WHERE d.staff_id = ? AND d.manual = 1 AND d.reason = 'retenue' AND d.covered_at IS NULL ORDER BY d.id DESC`,
+    )
+    .all(staff.id);
+  for (const d of open) {
+    const owed = unpaidOf(db, d.customer_id, d.sale_id);
+    const kept = keptOn(db, { saleId: d.sale_id, at: d.source_at });
+    const excess = round(kept - owed);
+    if (excess < 0.005) continue;
+    if (excess >= d.amount - 0.005) db.prepare('DELETE FROM staff_deductions WHERE id = ?').run(d.id);
+    else db.prepare('UPDATE staff_deductions SET amount = ? WHERE id = ?').run(round(d.amount - excess), d.id);
+  }
+  const skipped = db.prepare('SELECT 1 FROM deduction_skips WHERE staff_id = ? AND sale_id = ? AND source_at = ? AND month = ?');
+  const insert = db.prepare(
+    "INSERT INTO staff_deductions (staff_id, sale_id, source_at, amount, reason, pay_month, manual, auto) VALUES (?, ?, ?, ?, 'retenue', ?, 1, 1)",
+  );
+  let made = 0;
+  for (const c of deductionSources(db, staff).credits) {
+    if (!c.old || c.left < 0.005 || skipped.get(staff.id, c.id, c.created_at, month)) continue;
+    insert.run(staff.id, c.id, c.created_at, c.left, month);
+    made++;
+  }
+  return made;
+}
+
+module.exports = { autoDeductions, deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, syncRefunds, coveredOutstanding, coveredSales, unsettle, DEDUCTION_METHOD };

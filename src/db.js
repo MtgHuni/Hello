@@ -698,10 +698,14 @@ const MIGRATIONS = [
   ['staff_deductions', 'covered_at', 'TEXT'],
   ['staff_deductions', 'cover_unpaid', 'REAL'],
   ['staff_deductions', 'refund_of', 'INTEGER'],
+  // Version 43: a credit over a month old is kept by itself (auto); « Pardonner » moves it to the next
+  // month (deduction_skips.month: not kept again by itself that month).
+  ['staff_deductions', 'auto', 'INTEGER NOT NULL DEFAULT 0'],
+  ['deduction_skips', 'month', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 42;
+const SCHEMA_VERSION = 43;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
