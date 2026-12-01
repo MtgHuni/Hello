@@ -5,7 +5,7 @@ const { Report, fmt, COLORS } = require('./pdfReport');
 const { monthLabel } = require('./payroll');
 const { deductionLabel } = require('./deductions');
 
-const SOURCE = { espèces: 'Espèces', 'mobile money': 'Mobile money' };
+const SOURCE = { espèces: 'Espèces', 'mobile money': 'Mobile money', 'hors caisse': 'Déjà payé, hors caisse' };
 const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift_id}` : SOURCE[e.source] || e.source);
 
 const advanceReason = (e) => (e.description?.startsWith('Avance à ') ? e.description.slice(e.description.indexOf(' : ') + 3) : '');

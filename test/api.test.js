@@ -3149,6 +3149,12 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   const bigAdv = await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 1, source: 'espèces', voucher: big });
   assert.strictEqual(bigAdv.status, 201, JSON.stringify(bigAdv.data));
   assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/operations/${bigAdv.data.id}`)).status < 300, true);
+  // Paid earlier and forgotten: on the pay, never in the cash book.
+  const cashBefore = (await admin('GET', '/api/cashbook')).data;
+  const before = (await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 2, source: 'hors caisse' }));
+  assert.strictEqual(before.status, 201, JSON.stringify(before.data));
+  assert.deepStrictEqual((await admin('GET', '/api/cashbook')).data.balances, cashBefore.balances);
+  assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/operations/${before.data.id}`)).status < 300, true);
   // An advance too, with its voucher.
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 5, source: 'espèces', reason: 'Transport', voucher: jpeg })).status, 201);
   let pays = (await admin('GET', `/api/staff/${agent.id}`)).data.months.find((x) => x.month === month).payments;
