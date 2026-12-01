@@ -8,6 +8,7 @@ const { customerNamed, mergeCustomers } = require('./customers');
 const { refreshCustomer } = require('../loyalty');
 const { rentsOf, rentSheet, rentHistory, rentPdf, RENT } = require('../rent');
 const { monthLabel } = require('../payroll');
+const { voucherParam, keepVoucher: keep } = require('../vouchers');
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const thisMonth = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
@@ -194,19 +195,7 @@ module.exports = function rentRoutes(db) {
     pdf(res, rentPdf({ landlord: c, sheet, vouchers, stationName: getSettings(db).stationName }), `loyer-${month}.pdf`);
   });
 
-  // The voucher (« bon de sortie »): a JPEG reduced on the phone, 3 MB at most.
-  function voucherParam(value) {
-    const data = Buffer.from(typeof value === 'string' ? value : '', 'base64');
-    if (!data.length) fail(400, 'Joignez la photo du bon de sortie.', 'voucher_required');
-    if (data[0] !== 0xff || data[1] !== 0xd8 || data.length > 3e6) fail(400, 'Photo du bon de sortie illisible.');
-    return data;
-  }
-  const keepVoucher = (expenseId, data, userId) =>
-    db
-      .prepare(
-        "INSERT INTO expense_files (expense_id, mime, data, user_id) VALUES (?, ?, ?, ?) ON CONFLICT (expense_id) DO UPDATE SET data = excluded.data, user_id = excluded.user_id, created_at = datetime('now')",
-      )
-      .run(expenseId, 'image/jpeg', data, userId);
+  const keepVoucher = (expenseId, data, userId) => keep(db, expenseId, data, userId);
 
   // Paying the rent: an expense « Loyer » from the till, the mobile money or the open shift's money,
   // with its voucher.

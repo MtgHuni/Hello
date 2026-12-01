@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { h, fmt, flags, edit, adminEdit, canAdmin, pageHeader, cardHeader, kpi, badge, button, table, field, formDialog, confirmDialog, actionSheet, toast, todayISO, setContent, shareButton, buttonRow } from '../ui.js';
 import { icon } from '../icons.js';
+import { voucherButton } from '../photo.js';
 
 // Agents: the pay of a month (#/agents) and each agent's record (#/agents/<id>). An advance or a
 // salary paid is an expense « Salaires » of the agent (src/routes/staff.js, src/payroll.js).
@@ -140,7 +141,7 @@ function monthCard(s, m, current, reload) {
     // Each advance and payment; touched, it can be cancelled.
     operations.map((e) => {
       const reason = e.pay_kind === 'avance' && e.description?.startsWith('Avance à ') ? e.description.slice(e.description.indexOf(' : ') + 3) : '';
-      const row = line(`${e.pay_kind === 'avance' ? 'Avance' : 'Salaire'} du ${fmt.date(e.expense_date)} · ${sourceLabel(e)}${reason ? ` · ${reason}` : ''}`, fmt.money(-e.amount));
+      const row = line(`${e.pay_kind === 'avance' ? 'Avance' : 'Salaire'} du ${fmt.date(e.expense_date)} · ${sourceLabel(e)}${reason ? ` · ${reason}` : ''}${e.voucher ? ' · bon de sortie' : ''}`, fmt.money(-e.amount));
       if (flags.readonly) return row;
       row.classList.add('clickable');
       Object.assign(row, { tabIndex: 0, role: 'button', onclick: () => operationMenu(s, e, reload), onkeydown: (k) => k.key === 'Enter' && operationMenu(s, e, reload) });
@@ -347,10 +348,22 @@ function operationMenu(s, e, reload) {
   actionSheet({
     title: `${e.pay_kind === 'avance' ? 'Avance' : 'Salaire'} · ${fmt.money(e.amount)} · ${fmt.date(e.expense_date)}`,
     actions: [
+      e.pay_kind === 'salaire' && e.voucher ? { label: 'Voir le bon de sortie', onClick: () => window.open(`/api/expenses/${e.id}/voucher`, '_blank', 'noopener') } : null,
+      e.pay_kind === 'salaire' ? { label: e.voucher ? 'Remplacer le bon de sortie' : 'Joindre le bon de sortie', onClick: () => attachVoucher(s, e, reload) } : null,
       { label: 'Corriger le montant', onClick: () => correctOperation(s, e, reload) },
       { label: `Annuler ${what}`, destructive: true, onClick: () => cancelOperation(s, e, reload) },
-    ],
+    ].filter(Boolean),
   });
+}
+
+// A salary payment's voucher taken afterwards: the camera or the phone's photos.
+function attachVoucher(s, e, reload) {
+  const btn = voucherButton('', async (base64) => {
+    await api.put(`/staff/${s.id}/operations/${e.id}/voucher`, { voucher: base64 });
+    toast('Bon de sortie joint');
+    reload();
+  });
+  btn.click();
 }
 
 async function correctOperation(s, e, reload) {
@@ -398,6 +411,14 @@ async function advanceDialog(s, reload) {
 // months: [{ month, due }], the first proposed; the amount follows the month chosen.
 async function payDialog(s, months, reload) {
   const netOf = (m) => months.find((x) => x.month === m)?.due || 0;
+  // The voucher (« bon de sortie »), when there is one.
+  let voucher = null;
+  const thumb = h('img', { class: 'voucher-thumb', alt: 'Bon de sortie', hidden: true });
+  const take = voucherButton('Photo du bon de sortie', (base64) => {
+    voucher = base64;
+    thumb.src = `data:image/jpeg;base64,${base64}`;
+    thumb.hidden = false;
+  });
   const ok = await formDialog({
     title: `Payer — ${s.name}`,
     fields: [
@@ -413,9 +434,10 @@ async function payDialog(s, months, reload) {
       },
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: netOf(months[0].month) || '' },
       { name: 'source', label: 'D’où', type: 'segment', options: SOURCES, value: 'espèces', full: true },
+      { type: 'node', name: 'voucher', full: true, node: h('div', { class: 'stack voucher-pick' }, take, thumb) },
     ],
     submitLabel: 'Payer',
-    onSubmit: (d) => api.post(`/staff/${s.id}/payments`, { ...d, amount: Number(d.amount) }),
+    onSubmit: (d) => api.post(`/staff/${s.id}/payments`, { month: d.month, source: d.source, amount: Number(d.amount), voucher }),
   });
   if (ok) {
     toast('Paiement enregistré.');

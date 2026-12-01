@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { h, fmt, pageHeader, card, cardHeader, button, buttonRow, formDialog, confirmDialog, actionSheet, toast, setContent, todayISO, edit, adminEdit, shareButton, flags, canAdmin } from '../ui.js';
-import { shrink } from '../photo.js';
+import { voucherButton } from '../photo.js';
 
 // « Loyer »: the station's landlord, the monthly rent, what they took in fuel (at the pump price) and the
 // cash paid with its voucher (« bon de sortie »), what remains; the month's sheet as a PDF.
@@ -10,37 +10,6 @@ const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const thisMonth = () => todayISO().slice(0, 7);
 const line = (label, value, cls = '') => h('div', { class: `summary-line ${cls}` }, h('span', {}, label), h('span', { class: 'num' }, value));
 
-// The voucher's photo: the camera or the phone's photos, reduced like the meters' photos.
-function voucherButton(label, onImage) {
-  const btn = h(
-    'button',
-    {
-      class: 'btn secondary',
-      type: 'button',
-      onClick: () => {
-        const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
-        file.addEventListener('change', async () => {
-          const photo = file.files?.[0];
-          file.remove();
-          if (!photo) return;
-          btn.disabled = true;
-          try {
-            await onImage(await shrink(photo));
-          } catch (err) {
-            toast(err.message, 'error');
-          } finally {
-            btn.disabled = false;
-          }
-        });
-        document.body.append(file);
-        file.click();
-      },
-    },
-    h('span', { class: 'png-icon png-camera', 'aria-hidden': 'true' }),
-    label,
-  );
-  return btn;
-}
 
 export async function renderRent(page) {
   let month = thisMonth();

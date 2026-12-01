@@ -109,3 +109,35 @@ export function withMeterPhoto(fieldEl, { product, last, nozzleId, typed = false
   }
   return row;
 }
+
+// The voucher's photo: the camera or the phone's photos, reduced like the meters' photos.
+export function voucherButton(label, onImage) {
+  const btn = h(
+    'button',
+    {
+      class: 'btn secondary',
+      type: 'button',
+      onClick: () => {
+        const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
+        file.addEventListener('change', async () => {
+          const photo = file.files?.[0];
+          file.remove();
+          if (!photo) return;
+          btn.disabled = true;
+          try {
+            await onImage(await shrink(photo));
+          } catch (err) {
+            toast(err.message, 'error');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        document.body.append(file);
+        file.click();
+      },
+    },
+    h('span', { class: 'png-icon png-camera', 'aria-hidden': 'true' }),
+    label,
+  );
+  return btn;
+}
