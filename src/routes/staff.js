@@ -3,7 +3,7 @@ const { SALARY, getSettings } = require('../db');
 const { fail, num, str, oneOf, dateParam, money, round, transaction } = require('../util');
 const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
-const { FUNCTIONS, monthLabel, ofMonth, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
+const { FUNCTIONS, monthLabel, ofMonth, addMonths, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
 const { deductionSources, checkSource, settleDeductions, syncRefunds, unsettle } = require('../deductions');
 
@@ -45,6 +45,9 @@ module.exports = function staffRoutes(db, { mailer }) {
     return user.id;
   }
 
+  // A month whose salary was paid and nothing is left to pay: no more deductions on it.
+  const paidMonth = (sheet) => !!sheet && sheet.paid > 0.005 && sheet.due < 0.005;
+
   // A login linked to an agent: the credits it entered with nobody named become theirs (« Accordé par »).
   const grantedByLogin = (staffId, userId) => userId && db.prepare('UPDATE sales SET staff_id = ? WHERE staff_id IS NULL AND user_id = ?').run(staffId, userId);
 
@@ -58,13 +61,18 @@ module.exports = function staffRoutes(db, { mailer }) {
   router.get('/staff/:id', manager, (req, res) => {
     syncRefunds(db, currentMonth(db));
     const staff = staffRow(req.params.id);
-    const months = sheetsOf(db, staff, currentMonth(db)).reverse().map((m) => ({ ...m, activity: activityOf(db, staff, m.month) }));
+    // Up to this month, or the next one when a deduction already went to it (this month paid).
+    const ahead = db.prepare('SELECT MAX(pay_month) AS m FROM staff_deductions WHERE staff_id = ? AND manual = 1').get(staff.id).m;
+    const until = ahead && ahead > currentMonth(db) ? ahead : currentMonth(db);
+    const months = sheetsOf(db, staff, until).reverse().map((m) => ({ ...m, activity: activityOf(db, staff, m.month) }));
     res.json({
       staff,
       salaries: db.prepare('SELECT from_month, amount FROM staff_salaries WHERE staff_id = ? ORDER BY from_month DESC').all(staff.id),
       months,
-      // Credits over a month old granted by the agent, still owed: keep them or not.
+      // Credits over a month old granted by the agent, still owed: keep them or not, on the current month's
+      // pay, or the next one once it is paid.
       toDecide: deductionSources(db, staff).toDecide,
+      deductionMonth: paidMonth(months[0]) ? addMonths(months[0].month, 1) : months[0]?.month ?? currentMonth(db),
     });
   });
 
@@ -267,6 +275,7 @@ module.exports = function staffRoutes(db, { mailer }) {
     if (!saleId) fail(400, 'Choisissez un crédit.');
     const month = monthParam(b.month, 'Le mois') || currentMonth(db);
     const note = str(b.note, 'La remarque', { required: false, max: 200 }) || null;
+    if (paidMonth(sheetOf(db, staff, month))) fail(409, `Le salaire ${ofMonth(month)} est déjà payé.`, 'month_paid');
     const id = transaction(db, () => {
       const source = checkSource(db, staff, { saleId, expenseId });
       const amount = round(num(b.amount ?? source.left, 'Le montant', { min: 0.01, max: 1e8 }));
