@@ -2898,6 +2898,15 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   assert.strictEqual(db.prepare('SELECT internal FROM customers WHERE id = ?').get(existing).internal, 1);
   assert.deepStrictEqual(st.rents.map((x) => ({ ...x })), [{ from_month: prev, amount: 500 }]);
   assert.deepStrictEqual({ fuelTotal: st.sheet.fuelTotal, before: st.before.length }, { fuelTotal: 150, before: 1 });
+
+  // Everything corrected or removed: a rent line, the fuel before the app.
+  st = (await admin('PUT', `/api/rent/before/${st.before[0].id}`, { amount: 1500, note: 'corrigé', month })).data;
+  assert.deepStrictEqual([st.before[0].amount, st.before[0].note], [1500, 'corrigé']);
+  st = (await admin('PUT', `/api/rent/lines/${prev}`, { amount: 450, from: month, month })).data;
+  assert.deepStrictEqual(st.rents.map((x) => ({ ...x })), [{ from_month: month, amount: 450 }]);
+  assert.strictEqual((await admin('PUT', `/api/rent/lines/${prev}`, { amount: 450, from: month })).status, 404);
+  st = (await admin('DELETE', `/api/rent/lines/${month}?month=${month}`)).data;
+  assert.deepStrictEqual(st.rents, []);
 });
 
 test('retenues saisies à la main : un crédit accordé ou une dépense saisie, retirée ensuite', async () => {

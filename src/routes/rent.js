@@ -94,6 +94,30 @@ module.exports = function rentRoutes(db) {
     res.json(state(monthParam(req.body?.month)));
   });
 
+  // A rent line corrected (amount, first month) or removed.
+  const rentLine = (c, from) => db.prepare('SELECT * FROM rents WHERE customer_id = ? AND from_month = ?').get(c.id, from) || fail(404, 'Ligne introuvable.');
+  router.put('/rent/lines/:from', requireAdmin, (req, res) => {
+    const c = needLandlord();
+    const line = rentLine(c, req.params.from);
+    const amount = num(req.body?.amount, 'Le loyer', { min: 0, max: 1e7 });
+    const from = monthParam(req.body?.from, 'Le mois de départ');
+    const was = rentsOf(db, c.id);
+    transaction(db, () => {
+      if (from !== line.from_month && db.prepare('SELECT 1 FROM rents WHERE customer_id = ? AND from_month = ?').get(c.id, from)) fail(409, `Un loyer commence déjà en ${monthLabel(from)}.`, 'duplicate');
+      db.prepare('UPDATE rents SET from_month = ?, amount = ? WHERE customer_id = ? AND from_month = ?').run(from, amount, c.id, line.from_month);
+      audit(db, req, { category: 'clients', action: 'rent', entity: 'customers', id: c.id, summary: `Loyer de ${c.name} corrigé : ${amount} $ par mois dès ${from}`, before: was, after: rentsOf(db, c.id) });
+    });
+    res.json(state(monthParam(req.body?.month)));
+  });
+  router.delete('/rent/lines/:from', requireAdmin, (req, res) => {
+    const c = needLandlord();
+    const line = rentLine(c, req.params.from);
+    const was = rentsOf(db, c.id);
+    db.prepare('DELETE FROM rents WHERE customer_id = ? AND from_month = ?').run(c.id, line.from_month);
+    audit(db, req, { category: 'clients', action: 'rent', entity: 'customers', id: c.id, summary: `Loyer de ${c.name} dès ${line.from_month} supprimé`, before: was, after: rentsOf(db, c.id) });
+    res.json(state(monthParam(req.query.month)));
+  });
+
   // The fuel taken before the app: an old debt of the landlord's record, never owed, rent paid ahead.
   router.post('/rent/before', manager, (req, res) => {
     const c = needLandlord();
@@ -102,6 +126,16 @@ module.exports = function rentRoutes(db) {
     const id = Number(db.prepare('INSERT INTO old_debts (customer_id, amount, note, user_id) VALUES (?, ?, ?, ?)').run(c.id, amount, note, req.user.id).lastInsertRowid);
     audit(db, req, { category: 'clients', action: 'rent_before', entity: 'old_debts', id, summary: `Carburant pris avant l’application par ${c.name} : ${amount.toFixed(2)} $${note ? ` (${note})` : ''}` });
     res.status(201).json(state(monthParam(req.body?.month)));
+  });
+  router.put('/rent/before/:id', manager, (req, res) => {
+    const c = needLandlord();
+    const d = db.prepare('SELECT * FROM old_debts WHERE id = ? AND customer_id = ?').get(Number(req.params.id), c.id);
+    if (!d) fail(404, 'Ligne introuvable.');
+    const amount = Math.round(num(req.body?.amount, 'Le montant', { min: 0.01, max: 1e8 }) * 100) / 100;
+    const note = str(req.body?.note, 'La remarque', { required: false, max: 200 }) || null;
+    db.prepare('UPDATE old_debts SET amount = ?, note = ? WHERE id = ?').run(amount, note, d.id);
+    audit(db, req, { category: 'clients', action: 'rent_before', entity: 'old_debts', id: d.id, summary: `Carburant pris avant l’application corrigé : ${amount.toFixed(2)} $`, before: d, after: { amount, note } });
+    res.json(state(monthParam(req.body?.month)));
   });
   router.delete('/rent/before/:id', manager, (req, res) => {
     const c = needLandlord();
