@@ -39,6 +39,7 @@ export async function renderExpenses(page, ctx) {
       range.from === range.to ? fmt.longDay(range.from) : `Du ${fmt.date(range.from)} au ${fmt.date(range.to)}`,
       h('a', { class: 'btn secondary', href: `/api/expenses?from=${range.from}&to=${range.to}&format=csv` }, 'Exporter (Excel)'),
       edit(button('Nouvelle dépense', () => expenseDialog(null, categories, reload), { iconName: 'plus' })),
+      edit(button('Avance à un agent', () => agentAdvanceDialog(reload), { variant: 'secondary' })),
     ),
     h(
       'div',
@@ -140,6 +141,34 @@ function rowActions(e, categories, ctx, reload) {
       },
     ].filter(Boolean),
   });
+}
+
+// Money given to an agent: the reason, the agent, counted as an advance on their pay (Agents).
+async function agentAdvanceDialog(reload) {
+  let agents;
+  try {
+    agents = (await api.get('/staff')).agents.filter((a) => !a.left_on || a.left_on >= todayISO());
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  if (!agents.length) return toast('Aucun agent.', 'error');
+  const ok = await formDialog({
+    title: 'Avance à un agent',
+    grid: false,
+    fields: [
+      { name: 'reason', label: 'Motif', required: true },
+      { name: 'staffId', label: 'Donné à', type: 'select', required: true, options: [['', 'Choisir…'], ...agents.map((a) => [a.id, a.name])] },
+      { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
+      { name: 'date', label: 'Date', type: 'date', value: todayISO(), max: todayISO() },
+      { name: 'source', label: 'D’où', type: 'segment', options: [['espèces', 'Caisse'], ['mobile money', 'Mobile money'], ['poste', 'Argent du poste']], value: 'espèces', full: true },
+    ],
+    submitLabel: 'Donner l’avance',
+    onSubmit: (d) => api.post(`/staff/${d.staffId}/advances`, { reason: d.reason, amount: Number(d.amount), date: d.date, source: d.source }),
+  });
+  if (ok) {
+    toast('Avance enregistrée');
+    reload();
+  }
 }
 
 async function expenseDialog(e, categories, reload) {

@@ -54,7 +54,7 @@ function deductionSources(db, staff) {
     .map((c) => ({ ...c, unpaid: unpaid.get(c.id) || 0 }))
     .map((c) => ({ ...c, left: round(c.unpaid - keptOn(db, { saleId: c.id, at: c.created_at })) }))
     .filter((c) => c.left > 0.005);
-  const expenses = staff.user_id
+  const expenses = false
     ? db
         .prepare(
           `SELECT id, created_at, expense_date, amount, category, description FROM expenses
