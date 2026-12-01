@@ -227,7 +227,22 @@ export async function renderRent(page) {
         sheet ? shareButton(`/api/rent.pdf?month=${month}`, `loyer-${month}.pdf`) : null,
       ),
       card(
-        cardHeader('Propriétaire', null, adminEdit(button('Modifier', () => landlordDialog(c), { variant: 'ghost' }))),
+        cardHeader(
+          'Propriétaire',
+          null,
+          adminEdit(button('Modifier', () => landlordDialog(c), { variant: 'ghost' })),
+          adminEdit(
+            button('Supprimer', async () => {
+              if (!(await confirmDialog('Supprimer le propriétaire ?', c.name, { confirmLabel: 'Supprimer', danger: true }))) return;
+              try {
+                draw(await api.del(`/rent/landlord?month=${month}`));
+                toast('Propriétaire supprimé');
+              } catch (err) {
+                toast(err.message, 'error');
+              }
+            }, { variant: 'ghost' }),
+          ),
+        ),
         line('Nom', c.name),
         line('Téléphone', c.phone || '—'),
         line('E-mail', c.email || '—'),
