@@ -3110,4 +3110,12 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].deducted, 9);
   assert.strictEqual(rec.months.find((x) => x.month === month).deducted, 0);
+  // Marked covered by version 42 after the salary was paid: never kept either, it goes too.
+  const sale3 = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 2, 1.5, 3, ?, datetime('now', '-3 days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
+  const at3 = db.prepare('SELECT created_at FROM sales WHERE id = ?').get(sale3).created_at;
+  db.prepare("INSERT INTO staff_deductions (staff_id, sale_id, source_at, amount, reason, pay_month, manual, covered_at, created_at) VALUES (?, ?, ?, 3, 'retenue', ?, 1, datetime('now', '+1 minute'), datetime('now', '+1 minute'))").run(agent.id, sale3, at3, month);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.strictEqual(rec.months[0].deducted, 12);
+  assert.ok(rec.months[0].deductions.every((d) => !d.covered_at));
+  assert.strictEqual(rec.months.find((x) => x.month === month).deducted, 0);
 });
