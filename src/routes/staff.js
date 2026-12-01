@@ -61,20 +61,27 @@ module.exports = function staffRoutes(db, { mailer }) {
       autoDeductions(db, staff, month);
     });
   };
-  // A deduction put on a month whose salary was already paid is never kept: it goes to the month still open.
+  // A deduction put on a month whose salary was already paid, after that payment, was never kept from it
+  // (uncovered, or marked covered by version 42 from a payment of version 41): it goes to the month still open.
   const moveStranded = (staff, month) => {
-    const months = db
+    const rows = db
       .prepare(
-        "SELECT DISTINCT pay_month FROM staff_deductions WHERE staff_id = ? AND manual = 1 AND reason = 'retenue' AND refund_of IS NULL AND covered_at IS NULL AND pay_month < ?",
+        `SELECT d.id, d.pay_month, d.covered_at, d.created_at,
+           (SELECT MAX(e.created_at) FROM expenses e WHERE e.staff_id = d.staff_id AND e.pay_month = d.pay_month AND e.pay_kind = 'salaire') AS salary_at
+         FROM staff_deductions d
+         WHERE d.staff_id = ? AND d.manual = 1 AND d.reason = 'retenue' AND d.refund_of IS NULL AND d.pay_month < ?`,
       )
-      .all(staff.id, month);
-    for (const { pay_month } of months) {
-      if (!paidMonth(sheetOf(db, staff, pay_month))) continue;
-      db.prepare(
-        "UPDATE staff_deductions SET pay_month = ? WHERE staff_id = ? AND manual = 1 AND reason = 'retenue' AND refund_of IS NULL AND covered_at IS NULL AND pay_month = ?",
-      ).run(month, staff.id, pay_month);
+      .all(staff.id, month)
+      .filter((d) => !d.covered_at || !d.salary_at || d.salary_at < d.created_at);
+    const paid = new Map();
+    for (const d of rows) {
+      if (!paid.has(d.pay_month)) paid.set(d.pay_month, paidMonth(sheetOf(db, staff, d.pay_month)));
+      if (!paid.get(d.pay_month)) continue;
+      db.prepare('DELETE FROM staff_deductions WHERE refund_of = ?').run(d.id);
+      db.prepare('UPDATE staff_deductions SET pay_month = ?, covered_at = NULL, cover_unpaid = NULL WHERE id = ?').run(month, d.id);
     }
   };
+
 
   // A login linked to an agent: the credits it entered with nobody named become theirs (« Accordé par »).
   const grantedByLogin = (staffId, userId) => userId && db.prepare('UPDATE sales SET staff_id = ? WHERE staff_id IS NULL AND user_id = ?').run(staffId, userId);
