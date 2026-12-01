@@ -1990,15 +1990,14 @@ test('agents : fiches par l’administrateur, lues par le gérant et l’actionn
   const paul = await gerant('POST', '/api/staff', { name: 'Paul', phone: '0990000001', function: 'Pompiste', hiredOn: `${M}-16`, salary: 155, userId: paulUser.id });
   assert.strictEqual(paul.status, 201, JSON.stringify(paul.data));
   assert.deepStrictEqual([paul.data.pay_from, paul.data.user_name, paul.data.salary], [M, 'Paul', 155]);
-  // His record shows, month by month, the credits he granted and the expenses he entered.
+  // His record shows, month by month, the credits he granted (not the expenses he entered).
   const activity = (await gerant('GET', `/api/staff/${paul.data.id}`)).data.months.find((m) => m.month === M).activity;
   const inMonth = `strftime('%Y-%m', created_at, 'localtime') = '${M}'`;
   const credits = db.prepare(`SELECT id, amount FROM sales WHERE staff_id = ? AND (kind = 'credit' OR settled_ref IS NOT NULL) AND ${inMonth} ORDER BY created_at, id`).all(paul.data.id);
   assert.ok(credits.length > 0);
   assert.deepStrictEqual(activity.credits.map((c) => c.id), credits.map((c) => c.id));
   assert.strictEqual(activity.creditTotal, round2(credits.reduce((t, c) => t + c.amount, 0)));
-  const spent = db.prepare(`SELECT id FROM expenses WHERE user_id = ? AND staff_id IS NULL AND ${inMonth} ORDER BY created_at, id`).all(paulUser.id);
-  assert.deepStrictEqual(activity.expenses.map((e) => e.id), spent.map((e) => e.id));
+  assert.strictEqual(activity.expenses, undefined);
   const jean = await gerant('POST', '/api/staff', { name: 'Jean', function: 'Gardien', hiredOn: '2025-01-01', salary: 100 });
   assert.strictEqual(jean.status, 201);
   ctx.jean = jean.data;
@@ -2122,7 +2121,7 @@ test('bulletin de paie : le mois d’un agent en PDF', async () => {
   assert.ok(text.startsWith('%PDF'));
   assert.ok(text.includes('(Bulletin de paie)') && text.includes('(Avances)') && text.includes('(Paiements)'));
   // With the credits the agent granted and the expenses entered that month.
-  assert.ok(text.includes('(Cr\\351dits accord\\351s)') && text.includes('(D\\351penses saisies)'));
+  assert.ok(text.includes('(Cr\\351dits accord\\351s)') && !text.includes('(D\\351penses saisies)'));
   const paulStaff = db.prepare("SELECT id FROM staff WHERE name = 'Paul'").get();
   const paulPdf = (await gerant('GET', `/api/staff/${paulStaff.id}/payslip.pdf?month=${monthOf()}`)).raw.toString('latin1');
   assert.ok(!paulPdf.includes('Aucun cr\\351dit accord\\351'), 'les crédits de Paul y sont');
@@ -2952,12 +2951,31 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.deepStrictEqual(rec.toDecide, []);
   assert.strictEqual(rec.months[0].deducted, 52);
 
+  // A subscriber's credit is never kept from an agent.
+  const sub = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('account', 'Abonné de l’agent')").run().lastInsertRowid);
+  const subSale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 10, 1.5, 15, ?, ?, datetime('now', '-50 days'))`).run(shift.id, sub, nozzle.id, nozzle.product_id, user, agent.id).lastInsertRowid);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.ok(!rec.toDecide.some((c) => c.id === subSale));
+  assert.ok(!(await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.credits.some((c) => c.id === subSale));
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: subSale, amount: 5, month })).status, 400);
+
   // Money given to the agent for something: an advance with its reason.
   const adv = await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 30, source: 'espèces', reason: 'Achat de carburant pour le groupe' });
   assert.strictEqual(adv.status, 201, JSON.stringify(adv.data));
   assert.strictEqual(adv.data.description, 'Avance à Agent Retenue : Achat de carburant pour le groupe');
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.months[0].advanced, 30);
+
+  // From « Mon poste »: the expense form's « Avance à un agent », paid with the shift's money.
+  const open = db.prepare("SELECT id FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
+  const ref = `avance-${Date.now()}`;
+  const fromShift = await admin('POST', `/api/shifts/${open.id}/expenses`, { category: 'Avance à un agent', staffId: agent.id, amount: 8, description: 'Crédit téléphone', clientRef: ref });
+  assert.strictEqual(fromShift.status, 201, JSON.stringify(fromShift.data));
+  assert.deepStrictEqual([fromShift.data.category, fromShift.data.staff_id, fromShift.data.pay_kind, fromShift.data.shift_id, fromShift.data.description], ['Salaires', agent.id, 'avance', open.id, 'Avance à Agent Retenue : Crédit téléphone']);
+  assert.strictEqual((await admin('POST', `/api/shifts/${open.id}/expenses`, { category: 'Avance à un agent', staffId: agent.id, amount: 8, description: 'Crédit téléphone', clientRef: ref })).data.id, fromShift.data.id);
+  assert.strictEqual((await admin('POST', `/api/shifts/${open.id}/expenses`, { category: 'Avance à un agent', amount: 8, description: 'Sans agent' })).status, 400);
+  rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  assert.strictEqual(rec.months[0].advanced, 38);
 });
 
 test('crédit : « Accordé par » l’agent choisi, sinon celui du compte qui le saisit', async () => {

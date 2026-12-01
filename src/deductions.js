@@ -41,7 +41,7 @@ function deductionSources(db, staff) {
          date(s.created_at, 'localtime', '+1 month') < date('now', 'localtime') AS old,
          EXISTS (SELECT 1 FROM deduction_skips k WHERE k.staff_id = ? AND k.sale_id = s.id AND k.source_at = s.created_at) AS skipped
        FROM sales s JOIN customers c ON c.id = s.customer_id JOIN products p ON p.id = s.product_id
-       WHERE s.kind = 'credit' AND NOT c.internal
+       WHERE s.kind = 'credit' AND NOT c.internal AND c.type != 'account'
          AND s.staff_id = ?
        ORDER BY s.created_at DESC, s.id DESC`,
     )

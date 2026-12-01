@@ -21,6 +21,9 @@ const { photosEnabled } = require('../claude');
 
 const staff = requireRole('manager', 'attendant');
 
+// The expense form's category for money given to an agent (an advance, not a category of expenses).
+const AGENT_ADVANCE = 'Avance à un agent';
+
 module.exports = function shiftRoutes(db) {
   const router = express.Router();
 
@@ -606,6 +609,25 @@ module.exports = function shiftRoutes(db) {
     const ref = clientRef(req.body?.clientRef);
     const done = ref && db.prepare('SELECT * FROM expenses WHERE client_ref = ?').get(ref);
     if (done) return res.status(201).json(done);
+    // Money given to an agent from the shift's money: an advance on their pay, with its reason.
+    if (req.body?.category === AGENT_ADVANCE) {
+      const agent = db.prepare("SELECT * FROM staff WHERE id = ? AND (left_on IS NULL OR left_on >= date('now', 'localtime'))").get(Number(req.body?.staffId));
+      if (!agent) fail(400, 'Choisissez l’agent à qui l’argent est donné.');
+      const amount = round(num(req.body?.amount, 'Le montant', { min: 0.01, max: 1e7 }));
+      const reason = str(req.body?.description, 'Le motif', { max: 300 });
+      const month = db.prepare("SELECT strftime('%Y-%m', 'now', 'localtime') AS m").get().m;
+      if (month < agent.pay_from) fail(400, `Rien n’est compté pour ${agent.name} avant ${agent.pay_from}.`);
+      const id = db
+        .prepare(
+          `INSERT INTO expenses (expense_date, category, amount, description, beneficiary, method, shift_id, user_id, client_ref, staff_id, pay_month, pay_kind)
+           VALUES (date('now', 'localtime'), ?, ?, ?, ?, 'espèces', ?, ?, ?, ?, ?, 'avance')`,
+        )
+        .run(SALARY, amount, `Avance à ${agent.name} : ${reason}`, agent.name, shift.id, req.user.id, ref, agent.id, month).lastInsertRowid;
+      const expense = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+      audit(db, req, { category: 'agents', action: 'staff_advance', entity: 'expenses', id: Number(id), summary: `Avance payée à ${agent.name} : ${amount.toFixed(2)} $ (argent du poste n°${shift.id}) — ${reason}` });
+      lateEntry(req, shift, 'expenses', expense);
+      return res.status(201).json(expense);
+    }
     const category = oneOf(req.body?.category, 'La catégorie', EXPENSE_CATEGORIES);
     if (category === SALARY) fail(400, 'Un salaire se paie depuis Agents.', 'salary_staff');
     const amount = round(num(req.body?.amount, 'Le montant', { min: 0.01, max: 1e7 }));

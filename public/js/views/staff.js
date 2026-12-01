@@ -281,7 +281,7 @@ async function deductionDialog(s, month, reload) {
 
 // What the agent did that month: the credits they granted and the expenses they entered, each row to its shift.
 function activityList(a) {
-  if (!a || (!a.credits.length && !a.expenses.length)) return null;
+  if (!a || !a.credits.length) return null;
   const row = (label, amount, shiftId) =>
     h(shiftId ? 'a' : 'div', { class: 'summary-line', href: shiftId ? `#/postes/${shiftId}` : null }, h('span', {}, label), h('span', { class: 'num' }, fmt.money(amount)));
   const group = (title, rows, total, render) =>
@@ -290,7 +290,6 @@ function activityList(a) {
     'div',
     { class: 'report-list' },
     group('Crédits accordés', a.credits, a.creditTotal, (c) => row(`${fmt.dateTime(c.created_at)} · ${c.customer_name} · ${c.product_name} ${fmt.liters(c.liters)}${c.kind === 'credit' ? '' : ' · payé'}`, c.amount, c.shift_id)),
-    group('Dépenses saisies', a.expenses, a.expenseTotal, (e) => row(`${fmt.date(e.expense_date)} · ${e.category} : ${e.description}`, e.amount, e.shift_id)),
   );
 }
 
