@@ -138,7 +138,8 @@ function monthCard(s, m, current, reload) {
     isZero(m.carried) ? null : line(m.carried > 0 ? 'Reste dû du mois d’avant' : 'Avancé en trop le mois d’avant', fmt.signedMoney(m.carried), { lost: m.carried < 0 }),
     // Each advance and payment; touched, it can be cancelled.
     operations.map((e) => {
-      const row = line(`${e.pay_kind === 'avance' ? 'Avance' : 'Salaire'} du ${fmt.date(e.expense_date)} · ${sourceLabel(e)}`, fmt.money(-e.amount));
+      const reason = e.pay_kind === 'avance' && e.description?.startsWith('Avance à ') ? e.description.slice(e.description.indexOf(' : ') + 3) : '';
+      const row = line(`${e.pay_kind === 'avance' ? 'Avance' : 'Salaire'} du ${fmt.date(e.expense_date)} · ${sourceLabel(e)}${reason ? ` · ${reason}` : ''}`, fmt.money(-e.amount));
       if (flags.readonly) return row;
       row.classList.add('clickable');
       Object.assign(row, { tabIndex: 0, role: 'button', onclick: () => operationMenu(s, e, reload), onkeydown: (k) => k.key === 'Enter' && operationMenu(s, e, reload) });
