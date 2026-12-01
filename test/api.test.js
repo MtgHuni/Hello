@@ -2965,6 +2965,7 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.strictEqual(round2((await customer(client)).balance), round2(owedBefore - 52));
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.ok(rec.months[0].deductions.every((d) => d.payment_id));
+  assert.match((await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1'), /\(R\\351gl\\351\)/);
   const cashAfter = (await admin('GET', '/api/cashbook')).data;
   assert.strictEqual(round2(cashAfter.balances.cash.balance), round2(cashBefore.balances.cash.balance - 10), 'seul le salaire sort de la caisse');
   // A settled deduction removed: its payment goes too.
