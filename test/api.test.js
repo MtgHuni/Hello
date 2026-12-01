@@ -2882,3 +2882,54 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   r = (await admin('GET', `/api/rent?month=${prev}`)).data.sheet;
   assert.deepStrictEqual({ first: r.first, before: r.before, carried: r.carried, net: r.net }, { first: true, before: 2000, carried: -2000, net: -1800 });
 });
+
+test('retenues saisies à la main : un crédit accordé ou une dépense saisie, retirée ensuite', async () => {
+  const crypto = require('node:crypto');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(crypto.createHash('sha256').update(token).digest('hex'), adminId);
+  const admin = async (method, url, body) => {
+    const res = await fetch(baseUrl + url, { method, headers: { Cookie: `sid=${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const type = res.headers.get('content-type') || '';
+    return { status: res.status, type, data: type.includes('json') ? await res.json() : Buffer.from(await res.arrayBuffer()) };
+  };
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
+  // An agent with a login, a credit they granted and an expense they entered.
+  const user = Number(db.prepare("INSERT INTO users (name, login, password_hash, role) VALUES ('Agent Retenue', 'agent-retenue', '', 'attendant')").run().lastInsertRowid);
+  const agent = (await admin('POST', '/api/staff', { name: 'Agent Retenue', function: 'Pompiste', hiredOn: `${month}-01`, payFrom: month, salary: 300, userId: user })).data;
+  assert.ok(agent.id, JSON.stringify(agent));
+  const client = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('individual', 'Client de l’agent')").run().lastInsertRowid);
+  const shift = db.prepare('SELECT id FROM shifts ORDER BY id LIMIT 1').get();
+  const nozzle = db.prepare('SELECT n.id, t.product_id FROM nozzles n JOIN tanks t ON t.id = n.tank_id LIMIT 1').get();
+  const sale = Number(db.prepare("INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, user_id) VALUES (?, ?, ?, ?, 'credit', 40, 1.5, 60, ?)").run(shift.id, client, nozzle.id, nozzle.product_id, user).lastInsertRowid);
+  const expense = Number(db.prepare("INSERT INTO expenses (expense_date, category, amount, description, method, user_id) VALUES (date('now', 'localtime'), 'Divers', 25, 'Carton perdu', 'espèces', ?)").run(user).lastInsertRowid);
+
+  // Nothing is kept by itself.
+  let sheet = (await admin('GET', `/api/staff/${agent.id}`)).data.months[0];
+  assert.deepStrictEqual([sheet.deducted, sheet.net], [0, 300]);
+  const sources = (await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data;
+  assert.deepStrictEqual(sources.credits.map((c) => [c.id, c.left]), [[sale, 60]]);
+  assert.deepStrictEqual(sources.expenses.map((e) => [e.id, e.left]), [[expense, 25]]);
+
+  // Kept by hand: part of the credit, the whole expense; never more than what is left.
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 70, month })).status, 400);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 40, month, note: 'moitié' })).status, 201);
+  const kept = await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, month });
+  assert.strictEqual(kept.status, 201);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, amount: 1, month })).status, 400);
+  sheet = (await admin('GET', `/api/staff/${agent.id}`)).data.months[0];
+  assert.deepStrictEqual([sheet.deducted, sheet.net], [65, 235]);
+  assert.deepStrictEqual(sheet.deductions.map((d) => [d.amount, d.customer_name || d.expense_description, d.note]), [[40, 'Client de l’agent', 'moitié'], [25, 'Carton perdu', null]]);
+  assert.strictEqual((await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.credits[0].left, 20);
+  assert.strictEqual((await admin('GET', `/api/staff?month=${month}`)).data.agents.find((a) => a.id === agent.id).sheet.deducted, 65);
+  const slip = (await admin('GET', `/api/staff/${agent.id}/payslip.pdf?month=${month}`)).data.toString('latin1');
+  assert.match(slip, /\(Retenues\)/);
+
+  // Removed: the pay comes back.
+  assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/deductions/${kept.data.id}`)).status, 204);
+  sheet = (await admin('GET', `/api/staff/${agent.id}`)).data.months[0];
+  assert.deepStrictEqual([sheet.deducted, sheet.net], [40, 260]);
+  // The automatic rows of before never count.
+  db.prepare("INSERT INTO staff_deductions (staff_id, sale_id, amount, reason, pay_month) VALUES (?, ?, 99, 'retenue', ?)").run(agent.id, sale, month);
+  assert.strictEqual((await admin('GET', `/api/staff/${agent.id}`)).data.months[0].deducted, 40);
+});

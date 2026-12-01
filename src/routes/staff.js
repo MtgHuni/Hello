@@ -5,6 +5,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { FUNCTIONS, monthLabel, ofMonth, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
+const { deductionSources, checkSource } = require('../deductions');
 
 const manager = requireRole('manager');
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -237,6 +238,42 @@ module.exports = function staffRoutes(db, { mailer }) {
       });
       if (e.shift_status === 'closed') mailer.services.reconcile(e.shift_id);
     });
+    res.status(204).end();
+  });
+
+  // ---------- Deductions, set by hand (src/deductions.js) ----------
+
+  // What can be kept from the agent: the credits they granted still owed, the expenses they entered.
+  router.get('/staff/:id/deductions/sources', manager, (req, res) => res.json(deductionSources(db, staffRow(req.params.id))));
+
+  router.post('/staff/:id/deductions', manager, (req, res) => {
+    const staff = staffRow(req.params.id);
+    const b = req.body || {};
+    const saleId = b.saleId ? Number(b.saleId) : null;
+    const expenseId = b.expenseId ? Number(b.expenseId) : null;
+    if (!saleId === !expenseId) fail(400, 'Choisissez un crédit ou une dépense.');
+    const month = monthParam(b.month, 'Le mois') || currentMonth(db);
+    const note = str(b.note, 'La remarque', { required: false, max: 200 }) || null;
+    const id = transaction(db, () => {
+      const source = checkSource(db, staff, { saleId, expenseId });
+      const amount = round(num(b.amount ?? source.left, 'Le montant', { min: 0.01, max: 1e8 }));
+      if (amount > source.left + 0.005) fail(400, `Au plus ${money(source.left)} sur ${saleId ? 'ce crédit' : 'cette dépense'}.`);
+      const r = db
+        .prepare("INSERT INTO staff_deductions (staff_id, sale_id, expense_id, source_at, amount, reason, pay_month, user_id, manual, note) VALUES (?, ?, ?, ?, ?, 'retenue', ?, ?, 1, ?)")
+        .run(staff.id, saleId, expenseId, source.created_at, amount, month, req.user.id, note);
+      const what = saleId ? `crédit de ${source.customer_name}` : `dépense « ${source.description} »`;
+      audit(db, req, { category: 'agents', action: 'staff_deduction', entity: 'staff', id: staff.id, summary: `Retenue sur le salaire ${ofMonth(month)} de ${staff.name} : ${money(amount)} (${what})` });
+      return Number(r.lastInsertRowid);
+    });
+    res.status(201).json({ id });
+  });
+
+  router.delete('/staff/:id/deductions/:deductionId', manager, (req, res) => {
+    const staff = staffRow(req.params.id);
+    const d = db.prepare('SELECT * FROM staff_deductions WHERE id = ? AND staff_id = ? AND manual = 1').get(Number(req.params.deductionId), staff.id);
+    if (!d) fail(404, 'Retenue introuvable.');
+    db.prepare('DELETE FROM staff_deductions WHERE id = ?').run(d.id);
+    audit(db, req, { category: 'agents', action: 'staff_deduction_removed', entity: 'staff', id: staff.id, summary: `Retenue retirée du salaire ${ofMonth(d.pay_month)} de ${staff.name} : ${money(d.amount)}`, before: d });
     res.status(204).end();
   });
 

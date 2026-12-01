@@ -3,6 +3,7 @@
 // and the expenses they entered that month.
 const { Report, fmt, COLORS } = require('./pdfReport');
 const { monthLabel } = require('./payroll');
+const { deductionLabel } = require('./deductions');
 
 const SOURCE = { espèces: 'Espèces', 'mobile money': 'Mobile money' };
 const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift_id}` : SOURCE[e.source] || e.source);
@@ -35,6 +36,15 @@ function payslipPdf({ staff, sheet, activity, stationName, now }) {
       columns,
       list.map((e) => [fmt.date(e.expense_date), sourceLabel(e), fmt.money(e.amount)]),
       { totals: list.length > 1 ? [['Total', '', fmt.money(total)]] : [], empty },
+    );
+  }
+
+  if (sheet.deductions.length) {
+    report.section('Retenues');
+    report.table(
+      [{ label: 'Retenue', width: 3 }, { label: 'Montant', align: 'right', width: 1 }],
+      sheet.deductions.map((d) => [deductionLabel(d, fmt.date), fmt.money(d.amount)]),
+      { totals: sheet.deductions.length > 1 ? [['Total', fmt.money(sheet.deducted)]] : [] },
     );
   }
 

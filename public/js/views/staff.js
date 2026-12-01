@@ -71,6 +71,7 @@ export async function renderStaff(page, ctx) {
           { label: 'Reste d’avant', align: 'right', render: (a) => (isZero(a.sheet.carried) ? '—' : fmt.signedMoney(a.sheet.carried)) },
           { label: 'Avances', align: 'right', render: (a) => (a.sheet.advanced ? fmt.money(a.sheet.advanced) : '—') },
           { label: 'Payé', align: 'right', render: (a) => (a.sheet.paid ? fmt.money(a.sheet.paid) : '—') },
+          { label: 'Retenues', align: 'right', render: (a) => (a.sheet.deducted ? fmt.money(a.sheet.deducted) : '—') },
           {
             label: '',
             align: 'right',
@@ -126,7 +127,12 @@ function monthCard(s, m, current, reload) {
   return h(
     'section',
     { class: 'card section' },
-    cardHeader(capital(monthLabel(m.month)), null, shareButton(`/api/staff/${s.id}/payslip.pdf?month=${m.month}`, `bulletin-${s.id}-${m.month}.pdf`)),
+    cardHeader(
+      capital(monthLabel(m.month)),
+      null,
+      edit(button('Retenue', () => deductionDialog(s, m.month, reload), { variant: 'secondary', iconName: 'plus' })),
+      shareButton(`/api/staff/${s.id}/payslip.pdf?month=${m.month}`, `bulletin-${s.id}-${m.month}.pdf`),
+    ),
     line(m.salary.days < m.salary.daysInMonth ? `Salaire du mois (${m.salary.days} j sur ${m.salary.daysInMonth})` : 'Salaire du mois', fmt.money(m.salary.amount)),
     isZero(m.carried) ? null : line(m.carried > 0 ? 'Reste dû du mois d’avant' : 'Avancé en trop le mois d’avant', fmt.signedMoney(m.carried), { lost: m.carried < 0 }),
     // Each advance and payment; touched, it can be cancelled.
@@ -137,6 +143,34 @@ function monthCard(s, m, current, reload) {
       Object.assign(row, { tabIndex: 0, role: 'button', onclick: () => operationMenu(s, e, reload), onkeydown: (k) => k.key === 'Enter' && operationMenu(s, e, reload) });
       return row;
     }),
+    // Kept from the pay, set by hand; touched, it can be removed.
+    m.deductions.map((d) => {
+      const row = line(`Retenue · ${deductionLabel(d)}`, fmt.money(-d.amount));
+      if (flags.readonly) return row;
+      row.classList.add('clickable');
+      const open = () =>
+        actionSheet({
+          title: `Retenue · ${fmt.money(d.amount)}`,
+          actions: [
+            {
+              label: 'Retirer',
+              destructive: true,
+              onClick: async () => {
+                if (!(await confirmDialog('Retirer cette retenue ?', `${deductionLabel(d)} · ${fmt.money(d.amount)}`, { confirmLabel: 'Retirer', danger: true }))) return;
+                try {
+                  await api.del(`/staff/${s.id}/deductions/${d.id}`);
+                  toast('Retenue retirée');
+                  reload();
+                } catch (err) {
+                  toast(err.message, 'error');
+                }
+              },
+            },
+          ],
+        });
+      Object.assign(row, { tabIndex: 0, role: 'button', onclick: open, onkeydown: (k) => k.key === 'Enter' && open() });
+      return row;
+    }),
     m.net < -0.005
       ? line('Avancé en trop', fmt.money(-m.net), { total: true, lost: true })
       : !current && m.due < 0.005 && m.net > 0.005
@@ -144,6 +178,59 @@ function monthCard(s, m, current, reload) {
         : line('Net à payer', fmt.money(current ? m.net : m.due), { total: true }),
     activityList(m.activity),
   );
+}
+
+// A deduction: « Crédit de Marie du 12 sept. 2026 », « Dépense « Carton » du 3 oct. 2026 ».
+function deductionLabel(d) {
+  const what = d.sale_id
+    ? `crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${fmt.date(d.sale_at)}` : ' (annulé)'}`
+    : `dépense ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${fmt.date(d.expense_day)}` : ''}`;
+  return d.note ? `${what} · ${d.note}` : what;
+}
+
+// A deduction set by hand: a credit the agent granted (what the customer still owes on it) or an expense
+// they entered, and the amount kept from the month's pay.
+async function deductionDialog(s, month, reload) {
+  let sources;
+  try {
+    sources = await api.get(`/staff/${s.id}/deductions/sources`);
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  const options = [
+    ...sources.credits.map((c) => [`sale:${c.id}`, `Crédit · ${c.customer_name} · ${fmt.date(c.created_at)} · reste ${fmt.money(c.left)}`, c.left]),
+    ...sources.expenses.map((e) => [`expense:${e.id}`, `Dépense · ${e.description} · ${fmt.date(e.expense_date)} · ${fmt.money(e.left)}`, e.left]),
+  ];
+  if (!options.length) return toast('Aucun crédit ni dépense à retenir.', 'error');
+  const left = Object.fromEntries(options.map(([v, , l]) => [v, l]));
+  const ok = await formDialog({
+    title: `Retenue · ${capital(monthLabel(month))}`,
+    grid: false,
+    fields: [
+      {
+        name: 'source',
+        label: 'Crédit ou dépense',
+        type: 'select',
+        required: true,
+        options: [['', 'Choisir…'], ...options.map(([v, label]) => [v, label])],
+        onInput: (e) => {
+          const amount = e.target.form?.elements.amount;
+          if (amount && left[e.target.value]) amount.value = left[e.target.value].toFixed(2);
+        },
+      },
+      { name: 'amount', label: 'Montant retenu ($)', type: 'number', step: '0.01', min: '0.01', required: true },
+      { name: 'note', label: 'Remarque', placeholder: 'Facultatif' },
+    ],
+    submitLabel: 'Retenir',
+    onSubmit: (d) => {
+      const [kind, id] = d.source.split(':');
+      return api.post(`/staff/${s.id}/deductions`, { [kind === 'sale' ? 'saleId' : 'expenseId']: Number(id), amount: Number(d.amount), note: d.note, month });
+    },
+  });
+  if (ok) {
+    toast('Retenue enregistrée');
+    reload();
+  }
 }
 
 // What the agent did that month: the credits they granted and the expenses they entered, each row to its shift.
