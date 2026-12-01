@@ -431,11 +431,12 @@ async function payDialog(s, months, reload) {
         },
       },
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: netOf(months[0].month) || '' },
+      { name: 'date', label: 'Date', type: 'date', value: todayISO(), max: todayISO() },
       { name: 'source', label: 'D’où', type: 'segment', options: PAY_SOURCES, value: 'espèces', full: true },
       { type: 'node', name: 'voucher', full: true, node: voucher.node },
     ],
     submitLabel: 'Payer',
-    onSubmit: (d) => api.post(`/staff/${s.id}/payments`, { month: d.month, source: d.source, amount: Number(d.amount), voucher: voucher.value }),
+    onSubmit: (d) => api.post(`/staff/${s.id}/payments`, { month: d.month, date: d.date, source: d.source, amount: Number(d.amount), voucher: voucher.value }),
   });
   if (ok) {
     toast('Paiement enregistré.');
