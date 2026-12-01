@@ -10,7 +10,7 @@ const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift
 
 const advanceReason = (e) => (e.description?.startsWith('Avance à ') ? e.description.slice(e.description.indexOf(' : ') + 3) : '');
 
-function payslipPdf({ staff, sheet, activity, stationName, now }) {
+function payslipPdf({ staff, sheet, activity, vouchers = {}, stationName, now }) {
   const month = monthLabel(sheet.month);
   const report = new Report({
     title: `Bulletin de paie ${month}`,
@@ -37,9 +37,9 @@ function payslipPdf({ staff, sheet, activity, stationName, now }) {
   );
   report.section('Paiements');
   report.table(
-    [{ label: 'Date', width: 1 }, { label: 'D’où', width: 2 }, { label: 'Montant', align: 'right', width: 1 }],
-    sheet.payments.map((e) => [fmt.date(e.expense_date), sourceLabel(e), fmt.money(e.amount)]),
-    { totals: sheet.payments.length > 1 ? [['Total', '', fmt.money(sheet.paid)]] : [], empty: 'Aucun paiement ce mois.' },
+    [{ label: 'Date', width: 1 }, { label: 'D’où', width: 2 }, { label: 'Bon de sortie', width: 1 }, { label: 'Montant', align: 'right', width: 1 }],
+    sheet.payments.map((e) => [fmt.date(e.expense_date), sourceLabel(e), e.voucher ? 'En annexe' : '—', fmt.money(e.amount)]),
+    { totals: sheet.payments.length > 1 ? [['Total', '', '', fmt.money(sheet.paid)]] : [], empty: 'Aucun paiement ce mois.' },
   );
 
   if (sheet.deductions.length) {
@@ -69,6 +69,8 @@ function payslipPdf({ staff, sheet, activity, stationName, now }) {
       { totals: activity.credits.length > 1 ? [['Total', `${activity.credits.length} crédits`, '', '', fmt.money(activity.creditTotal)]] : [], empty: 'Aucun crédit accordé ce mois.' },
     );
   }
+  // Each salary payment's voucher on a page of its own.
+  for (const e of sheet.payments) if (vouchers[e.id]) report.annex(`Bon de sortie · salaire · ${fmt.date(e.expense_date)} · ${fmt.money(e.amount)}`, vouchers[e.id]);
   return report.finish();
 }
 

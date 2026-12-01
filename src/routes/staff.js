@@ -5,6 +5,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { FUNCTIONS, monthLabel, ofMonth, addMonths, currentMonth, salaryOf, sheetOf, sheetsOf, payroll, sourceOf, activityOf } = require('../payroll');
 const { payslipPdf } = require('../payslip');
+const { voucherParam, keepVoucher, voucherOf } = require('../vouchers');
 const { deductionSources, checkSource, settleDeductions, syncRefunds, unsettle, autoDeductions } = require('../deductions');
 
 const manager = requireRole('manager');
@@ -118,7 +119,9 @@ module.exports = function staffRoutes(db, { mailer }) {
     const staff = staffRow(req.params.id);
     autoKeep(staff);
     const month = notAfterNow(monthParam(req.query.month, 'Le mois') || currentMonth(db));
-    const pdf = payslipPdf({ staff, sheet: sheetOf(db, staff, month), activity: activityOf(db, staff, month), stationName: getSettings(db).stationName });
+    const sheet = sheetOf(db, staff, month);
+    const vouchers = Object.fromEntries(sheet.payments.filter((e) => e.voucher).map((e) => [e.id, voucherOf(db, e.id)]));
+    const pdf = payslipPdf({ staff, sheet, activity: activityOf(db, staff, month), vouchers, stationName: getSettings(db).stationName });
     res.set('Content-Type', 'application/pdf');
     res.set('Content-Disposition', `attachment; filename="bulletin-${staff.id}-${month}.pdf"`);
     res.send(pdf);
@@ -186,7 +189,7 @@ module.exports = function staffRoutes(db, { mailer }) {
 
   // An advance or a salary paid: an expense « Salaires » of the agent, counted for its month. From the
   // cash book (cash or mobile money), or from the open shift's money (an expense of that shift).
-  function payOut(req, staff, { kind, month, date, amount, source, reason = null }) {
+  function payOut(req, staff, { kind, month, date, amount, source, reason = null, voucher = null }) {
     let shift = null;
     if (source === 'poste') {
       shift = db.prepare("SELECT * FROM shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
@@ -203,6 +206,7 @@ module.exports = function staffRoutes(db, { mailer }) {
           )
           .run(date, SALARY, amount, description, staff.name, source === 'poste' ? 'espèces' : source, shift?.id ?? null, req.user.id, staff.id, month, kind).lastInsertRowid,
       );
+      if (voucher) keepVoucher(db, id, voucher, req.user.id);
       // The salary paid: the credits kept from it are paid by the agent.
       if (kind === 'salaire') settleDeductions(db, staff, month);
       audit(db, req, {
@@ -239,7 +243,19 @@ module.exports = function staffRoutes(db, { mailer }) {
     const month = notAfterNow(monthParam(b.month, 'Le mois') || fail(400, 'Le mois est obligatoire.'));
     if (month < staff.pay_from) fail(400, `Rien n’est compté pour ${staff.name} avant ${monthLabel(staff.pay_from)}.`);
     const source = oneOf(b.source, 'D’où sort l’argent', SOURCES);
-    res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date: today(), amount: amountParam(b.amount), source }));
+    // The voucher (« bon de sortie »), when there is one.
+    const voucher = b.voucher ? voucherParam(b.voucher) : null;
+    res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date: today(), amount: amountParam(b.amount), source, voucher }));
+  });
+
+  // A salary payment's voucher attached afterwards (or replaced).
+  router.put('/staff/:id/operations/:expenseId/voucher', manager, (req, res) => {
+    const staff = staffRow(req.params.id);
+    const e = db.prepare("SELECT * FROM expenses WHERE id = ? AND staff_id = ? AND pay_kind = 'salaire'").get(Number(req.params.expenseId), staff.id);
+    if (!e) fail(404, 'Paiement introuvable.');
+    keepVoucher(db, e.id, voucherParam(req.body?.voucher), req.user.id);
+    audit(db, req, { category: 'agents', action: 'salary_voucher', entity: 'expenses', id: e.id, summary: `Bon de sortie joint au salaire ${ofMonth(e.pay_month)} de ${staff.name} (${money(e.amount)})` });
+    res.json({ ok: true });
   });
 
   // The agent who granted a credit (admin): shown with their month's activity.

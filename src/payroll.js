@@ -37,7 +37,8 @@ function monthSheet(db, staff, month, carried) {
   const salary = salaryOf(db, staff, month);
   const operations = db
     .prepare(
-      `SELECT e.id, e.expense_date, e.created_at, e.amount, e.method, e.shift_id, e.pay_kind, e.description, s.status AS shift_status
+      `SELECT e.id, e.expense_date, e.created_at, e.amount, e.method, e.shift_id, e.pay_kind, e.description, s.status AS shift_status,
+         EXISTS (SELECT 1 FROM expense_files f WHERE f.expense_id = e.id) AS voucher
        FROM expenses e LEFT JOIN shifts s ON s.id = e.shift_id
        WHERE e.staff_id = ? AND e.pay_month = ? ORDER BY e.expense_date, e.id`,
     )

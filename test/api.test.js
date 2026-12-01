@@ -3139,7 +3139,19 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   const sale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id, created_at) VALUES (?, ?, ?, ?, 'credit', 4, 1.5, 6, ?, datetime('now', '-5 days'))`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
   let rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
   assert.strictEqual(rec.deductionMonth, month);
-  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 50, source: 'espèces' })).status, 201);
+  // A salary paid with its voucher (« bon de sortie »), optional; one attached afterwards; both annexed to the payslip.
+  const jpeg = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 1, source: 'espèces', voucher: 'pas une image' })).status, 400);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 30, source: 'espèces', voucher: jpeg })).status, 201);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/payments`, { month, amount: 20, source: 'espèces' })).status, 201);
+  let pays = (await admin('GET', `/api/staff/${agent.id}`)).data.months.find((x) => x.month === month).payments;
+  assert.deepStrictEqual(pays.map((e) => [e.amount, e.voucher]), [[30, 1], [20, 0]]);
+  assert.strictEqual((await admin('PUT', `/api/staff/${agent.id}/operations/${pays[1].id}/voucher`, { voucher: jpeg })).status, 200);
+  assert.strictEqual((await admin('GET', `/api/expenses/${pays[1].id}/voucher`)).status, 200);
+  const slip = await fetch(`${baseUrl}/api/staff/${agent.id}/payslip.pdf?month=${month}`, { headers: { Cookie: `sid=${token}` } });
+  const slipText = Buffer.from(await slip.arrayBuffer()).toString('latin1');
+  assert.strictEqual((slipText.match(/\/Subtype \/Image/g) || []).length, 2);
+  assert.match(slipText, /Bon de sortie/);
   const paid = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 6, month });
   assert.strictEqual(paid.data.code, 'month_paid');
   rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
