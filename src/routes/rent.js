@@ -53,7 +53,8 @@ module.exports = function rentRoutes(db) {
       let id = current?.id;
       // A customer of that name: the landlord is that record (asked first when the landlord has one already,
       // whose operations and rent then move to it).
-      const other = customerNamed(db, name, id || 0);
+      const picked = b.customerId ? db.prepare('SELECT id, name FROM customers WHERE id = ?').get(Number(b.customerId)) || fail(404, 'Client introuvable.') : null;
+      const other = picked && picked.id !== id ? picked : customerNamed(db, name, id || 0);
       if (other && id) {
         if (!b.link) fail(409, `Un client s’appelle déjà « ${other.name} ».`, 'landlord_link', { customer: other.name });
         const row = (cid) => db.prepare('SELECT c.*, (SELECT login FROM users WHERE customer_id = c.id) AS login FROM customers c WHERE c.id = ?').get(cid);
@@ -63,6 +64,9 @@ module.exports = function rentRoutes(db) {
         mergeCustomers(db, from, into);
       }
       if (other) id = other.id;
+      // The landlord's name stays unique once the record is chosen.
+      const namesake = picked && customerNamed(db, name, id);
+      if (namesake) fail(409, `Un client s’appelle déjà « ${namesake.name} ».`, 'duplicate');
       if (id) {
         // A customer record taken as the landlord keeps what the form leaves empty.
         const was = other ? db.prepare('SELECT phone, email, address FROM customers WHERE id = ?').get(id) : {};
