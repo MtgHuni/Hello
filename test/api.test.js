@@ -2886,6 +2886,18 @@ test('loyer : le carburant pris par le propriétaire compte comme paiement, fich
   assert.ok(!(await admin('GET', '/api/customers')).data.some((x) => x.id === bailleur.id && x.balance !== 0));
   r = (await admin('GET', `/api/rent?month=${prev}`)).data.sheet;
   assert.deepStrictEqual({ first: r.first, before: r.before, carried: r.carried, net: r.net }, { first: true, before: 2000, carried: -2000, net: -1800 });
+
+  // The landlord was already a customer: linked to that record once confirmed; rent, fuel and old debt go with them.
+  const existing = Number(db.prepare("INSERT INTO customers (type, name, phone) VALUES ('individual', 'Papa Kasongo', '0811112222')").run().lastInsertRowid);
+  const asked = await admin('PUT', '/api/rent/landlord', { name: 'papa kasongo', month });
+  assert.deepStrictEqual([asked.status, asked.data.code, asked.data.customer], [409, 'landlord_link', 'Papa Kasongo']);
+  st = (await admin('PUT', '/api/rent/landlord', { name: 'Papa Kasongo', month, link: true })).data;
+  assert.strictEqual(st.landlord.id, existing);
+  assert.strictEqual(st.landlord.phone, '0811112222', 'la fiche client garde ce que le formulaire laisse vide');
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM customers WHERE id = ?').get(bailleur.id).n, 0);
+  assert.strictEqual(db.prepare('SELECT internal FROM customers WHERE id = ?').get(existing).internal, 1);
+  assert.deepStrictEqual(st.rents.map((x) => ({ ...x })), [{ from_month: prev, amount: 500 }]);
+  assert.deepStrictEqual({ fuelTotal: st.sheet.fuelTotal, before: st.before.length }, { fuelTotal: 150, before: 1 });
 });
 
 test('retenues saisies à la main : un crédit accordé ou une dépense saisie, retirée ensuite', async () => {

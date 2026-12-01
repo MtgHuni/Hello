@@ -4,7 +4,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { fail, num, str, transaction } = require('../util');
 const { emailParam } = require('./mail');
-const { customerNamed } = require('./customers');
+const { customerNamed, mergeCustomers } = require('./customers');
 const { refreshCustomer } = require('../loyalty');
 const { rentsOf, rentSheet, rentPdf, RENT } = require('../rent');
 const { monthLabel } = require('../payroll');
@@ -51,15 +51,26 @@ module.exports = function rentRoutes(db) {
     const current = landlordRow();
     transaction(db, () => {
       let id = current?.id;
+      // A customer of that name: the landlord is that record (asked first when the landlord has one already,
+      // whose operations and rent then move to it).
       const other = customerNamed(db, name, id || 0);
-      if (!id && other) id = other.id;
-      else if (other) fail(409, `Un client s’appelle déjà « ${other.name} ».`, 'duplicate');
+      if (other && id) {
+        if (!b.link) fail(409, `Un client s’appelle déjà « ${other.name} ».`, 'landlord_link', { customer: other.name });
+        const row = (cid) => db.prepare('SELECT c.*, (SELECT login FROM users WHERE customer_id = c.id) AS login FROM customers c WHERE c.id = ?').get(cid);
+        const from = row(id);
+        const into = row(other.id);
+        if (from.login && into.login) fail(409, `${from.name} et ${into.name} ont chacun un accès client.`, 'both_logins');
+        mergeCustomers(db, from, into);
+      }
+      if (other) id = other.id;
       if (id) {
+        // A customer record taken as the landlord keeps what the form leaves empty.
+        const was = other ? db.prepare('SELECT phone, email, address FROM customers WHERE id = ?').get(id) : {};
         db.prepare("UPDATE customers SET name = ?, phone = ?, email = ?, address = ?, type = 'individual', internal = 1, needs_review = 0, active = 1 WHERE id = ?").run(
           name,
-          phone,
-          email,
-          address,
+          phone ?? was.phone ?? null,
+          email ?? was.email ?? null,
+          address ?? was.address ?? null,
           id,
         );
       } else {
