@@ -26,7 +26,9 @@ const monthsFrom = (first) => {
   for (let m = thisMonth(); m >= first; m = addMonths(m, -1)) list.push(m);
   return list;
 };
-const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift_id}` : SOURCES.find(([v]) => v === e.source)?.[1] || e.source);
+// A salary paid earlier and not entered: on the pay only, never in the cash book.
+const PAY_SOURCES = [...SOURCES, ['hors caisse', 'Déjà payé']];
+const sourceLabel = (e) => (e.source === 'poste' ? `Argent du poste n°${e.shift_id}` : e.source === 'hors caisse' ? 'Déjà payé, hors caisse' : SOURCES.find(([v]) => v === e.source)?.[1] || e.source);
 const isZero = (n) => Math.abs(n) < 0.005;
 // What the month leaves: to pay, paid, or advanced too much; nothing yet before the first day.
 function netCell(sheet) {
@@ -429,7 +431,7 @@ async function payDialog(s, months, reload) {
         },
       },
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true, value: netOf(months[0].month) || '' },
-      { name: 'source', label: 'D’où', type: 'segment', options: SOURCES, value: 'espèces', full: true },
+      { name: 'source', label: 'D’où', type: 'segment', options: PAY_SOURCES, value: 'espèces', full: true },
       { type: 'node', name: 'voucher', full: true, node: voucher.node },
     ],
     submitLabel: 'Payer',

@@ -11,7 +11,10 @@ const { deductionSources, checkSource, settleDeductions, syncRefunds, unsettle, 
 const manager = requireRole('manager');
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const SOURCES = ['espèces', 'mobile money', 'poste'];
-const SOURCE_LABEL = { espèces: 'espèces', 'mobile money': 'mobile money', poste: 'argent du poste' };
+// A salary paid earlier and not entered: written on the agent's pay, never in the cash book (method
+// 'hors caisse' has no account there) nor in a shift's money.
+const PAID_BEFORE = 'hors caisse';
+const SOURCE_LABEL = { espèces: 'espèces', 'mobile money': 'mobile money', poste: 'argent du poste', [PAID_BEFORE]: 'déjà payé, hors caisse' };
 
 // Agents: the admin keeps the records and the salaries; the manager gives the advances and pays;
 // the owner reads. An advance or a payment is an expense « Salaires » linked to the agent.
@@ -243,7 +246,7 @@ module.exports = function staffRoutes(db, { mailer }) {
     const b = req.body || {};
     const month = notAfterNow(monthParam(b.month, 'Le mois') || fail(400, 'Le mois est obligatoire.'));
     if (month < staff.pay_from) fail(400, `Rien n’est compté pour ${staff.name} avant ${monthLabel(staff.pay_from)}.`);
-    const source = oneOf(b.source, 'D’où sort l’argent', SOURCES);
+    const source = oneOf(b.source, 'D’où sort l’argent', [...SOURCES, PAID_BEFORE]);
     // The voucher (« bon de sortie »), when there is one.
     const voucher = b.voucher ? voucherParam(b.voucher) : null;
     res.status(201).json(payOut(req, staff, { kind: 'salaire', month, date: today(), amount: amountParam(b.amount), source, voucher }));
