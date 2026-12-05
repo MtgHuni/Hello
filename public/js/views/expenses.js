@@ -122,10 +122,10 @@ const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet'
 const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
 // What is left to keep on an expense once its deductions are counted.
-const leftOn = (e) => Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
+export const leftOn = (e) => Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
 
 // An expense paid back from an agent's pay: the agent, the amount (what is left on it at most).
-async function deductDialog(e, reload) {
+export async function deductDialog(e, reload) {
   let agents;
   try {
     agents = (await api.get('/staff')).agents.filter((a) => !a.left_on || a.left_on >= todayISO());
