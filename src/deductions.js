@@ -13,7 +13,7 @@ function deductionLines(db, staffId, month) {
   return db
     .prepare(
       `SELECT d.id, d.sale_id, d.expense_id, d.amount, d.note, d.created_at, d.covered_at, d.refund_of, d.auto,
-         c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount, s.shift_id,
+         c.name AS customer_name, s.created_at AS sale_at, s.amount AS sale_amount, COALESCE(s.shift_id, e.shift_id) AS shift_id,
          e.description AS expense_description, e.expense_date AS expense_day, e.amount AS expense_amount
        FROM staff_deductions d
        LEFT JOIN sales s ON s.id = d.sale_id AND s.created_at = d.source_at LEFT JOIN customers c ON c.id = s.customer_id
@@ -28,7 +28,7 @@ function deductionLabel(d, date = (day) => day) {
   if (d.refund_of) return `Remboursé : crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${date(d.sale_at)}` : ''}`;
   const what = d.sale_id
     ? `Crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${date(d.sale_at)}` : ' (annulé)'}`
-    : `Dépense ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${date(d.expense_day)}` : ''}`;
+    : `Dépense n°${d.expense_id} ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${date(d.expense_day)}` : ''}${d.expense_amount ? ` (${d.expense_amount.toFixed(2)} $)` : ''}`;
   return d.note ? `${what} · ${d.note}` : what;
 }
 
@@ -57,23 +57,23 @@ function deductionSources(db, staff) {
     .map((c) => ({ ...c, unpaid: unpaid.get(c.id) || 0 }))
     .map((c) => ({ ...c, left: round(c.unpaid - keptOn(db, { saleId: c.id, at: c.created_at })) }))
     .filter((c) => c.left > 0.005);
-  const expenses = false
-    ? db
-        .prepare(
-          `SELECT id, created_at, expense_date, amount, category, description FROM expenses
-           WHERE user_id = ? AND staff_id IS NULL AND expense_date >= date('now', 'localtime', '-3 months')
-           ORDER BY expense_date DESC, id DESC`,
-        )
-        .all(staff.user_id)
-        .map((e) => ({ ...e, left: round(e.amount - keptOn(db, { expenseId: e.id, at: e.created_at })) }))
-        .filter((e) => e.left > 0.005)
-    : [];
+  // Any expense of the last three months (never an agent's own pay), with what is left to keep on it.
+  const expenses = db
+    .prepare(
+      `SELECT id, created_at, expense_date, amount, category, description, beneficiary, shift_id FROM expenses
+       WHERE staff_id IS NULL AND expense_date >= date('now', 'localtime', '-3 months')
+       ORDER BY expense_date DESC, id DESC`,
+    )
+    .all()
+    .map((e) => ({ ...e, left: round(e.amount - keptOn(db, { expenseId: e.id, at: e.created_at })) }))
+    .filter((e) => e.left > 0.005);
   // Every credit still owed and not kept yet, at once (those over a month old are kept by themselves).
   return { credits: creditRows, expenses, toKeep: creditRows };
 }
 
 // The source checked and what can still be kept on it.
-function checkSource(db, staff, { saleId }) {
+function checkSource(db, staff, { saleId, expenseId }) {
+  if (expenseId) return expenseSource(db, expenseId);
   const found = deductionSources(db, staff);
   const source = found.credits.find((c) => c.id === saleId);
   if (source) return source;
@@ -85,6 +85,31 @@ function checkSource(db, staff, { saleId }) {
   if (sale.type === 'account' || sale.internal) fail(400, 'Le crédit d’un abonné ou d’un client interne ne se retient pas.', 'not_deductible');
   if (unpaidOf(db, sale.customer_id, saleId) < 0.005) fail(400, 'Ce crédit est déjà payé par le client.', 'not_deductible');
   fail(400, 'Ce crédit est déjà retenu.', 'not_deductible');
+}
+
+// An expense kept from an agent's pay: what is left to keep on it (any agent).
+function expenseSource(db, expenseId) {
+  const e = db.prepare('SELECT id, created_at, expense_date, amount, category, description, staff_id, shift_id FROM expenses WHERE id = ?').get(expenseId);
+  if (!e) fail(400, 'Cette dépense n’existe plus.', 'not_deductible');
+  if (e.staff_id) fail(400, 'C’est déjà de l’argent donné à un agent (avance ou salaire).', 'not_deductible');
+  const left = round(e.amount - keptOn(db, { expenseId: e.id, at: e.created_at }));
+  if (left < 0.005) fail(400, 'Cette dépense est déjà retenue en entier.', 'not_deductible');
+  return { ...e, left };
+}
+
+// The deductions made on expenses, by expense: who, how much, on which month's pay.
+function expenseDeductions(db, ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = db
+    .prepare(
+      `SELECT d.id, d.expense_id, d.amount, d.pay_month, d.staff_id, st.name AS agent FROM staff_deductions d JOIN staff st ON st.id = d.staff_id
+       JOIN expenses e ON e.id = d.expense_id AND e.created_at = d.source_at
+       WHERE d.manual = 1 AND d.reason = 'retenue' AND d.refund_of IS NULL AND d.expense_id IN (${ids.map(() => '?').join(',')}) ORDER BY d.id`,
+    )
+    .all(...ids);
+  for (const r of rows) out.set(r.expense_id, [...(out.get(r.expense_id) || []), r]);
+  return out;
 }
 
 // The salary of a month paid: each credit kept that month is covered for the station (the agent paid it),
@@ -202,4 +227,4 @@ function autoDeductions(db, staff, month) {
   return made;
 }
 
-module.exports = { autoDeductions, deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, syncRefunds, coveredOutstanding, coveredSales, unsettle, DEDUCTION_METHOD };
+module.exports = { expenseDeductions, autoDeductions, deductionLines, deductionLabel, deductionSources, checkSource, settleDeductions, syncRefunds, coveredOutstanding, coveredSales, unsettle, DEDUCTION_METHOD };

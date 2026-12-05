@@ -152,7 +152,9 @@ function monthCard(s, m, current, reload) {
     // Kept from the pay, set by hand; touched, it can be removed.
     m.deductions.map((d) => {
       const row = line(d.refund_of ? deductionLabel(d) : `${d.auto ? 'Retenue automatique' : 'Retenue'} · ${deductionLabel(d)}${d.covered_at ? ' · réglé' : ''}`, d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(-d.amount));
-      const shiftLink = d.shift_id ? { label: 'Voir le poste', onClick: () => (location.hash = `#/postes/${d.shift_id}`) } : null;
+      const shiftLink = d.shift_id
+        ? { label: 'Voir le poste', onClick: () => (location.hash = `#/postes/${d.shift_id}`) }
+        : d.expense_id ? { label: 'Voir les dépenses', onClick: () => (location.hash = '#/depenses') } : null;
       const asLink = () => {
         if (!shiftLink) return row;
         row.classList.add('clickable');
@@ -257,7 +259,7 @@ function deductionLabel(d) {
   if (d.refund_of) return `Remboursé : crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${fmt.date(d.sale_at)}` : ''}`;
   const what = d.sale_id
     ? `crédit de ${d.customer_name || 'un client'}${d.sale_at ? ` du ${fmt.date(d.sale_at)}` : ' (annulé)'}`
-    : `dépense ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${fmt.date(d.expense_day)}` : ''}`;
+    : `dépense n°${d.expense_id} ${d.expense_description ? `« ${d.expense_description} »` : '(annulée)'}${d.expense_day ? ` du ${fmt.date(d.expense_day)}` : ''}${d.expense_amount ? ` (${fmt.money(d.expense_amount)})` : ''}`;
   return d.note ? `${what} · ${d.note}` : what;
 }
 
@@ -272,8 +274,9 @@ async function deductionDialog(s, month, reload) {
   }
   const options = [
     ...sources.credits.map((c) => [`sale:${c.id}`, `Crédit · ${c.customer_name} · ${fmt.date(c.created_at)} · reste ${fmt.money(c.left)}`, c.left]),
+    ...sources.expenses.map((e) => [`expense:${e.id}`, `Dépense n°${e.id} · ${e.description} · ${fmt.date(e.expense_date)} · ${fmt.money(e.amount)}${e.left < e.amount - 0.005 ? ` · reste ${fmt.money(e.left)}` : ''}`, e.left]),
   ];
-  if (!options.length) return toast('Aucun crédit à retenir.', 'error');
+  if (!options.length) return toast('Rien à retenir.', 'error');
   const left = Object.fromEntries(options.map(([v, , l]) => [v, l]));
   const ok = await formDialog({
     title: `Retenue · ${capital(monthLabel(month))}`,
@@ -281,7 +284,7 @@ async function deductionDialog(s, month, reload) {
     fields: [
       {
         name: 'source',
-        label: 'Crédit',
+        label: 'Crédit ou dépense',
         type: 'select',
         required: true,
         options: [['', 'Choisir…'], ...options.map(([v, label]) => [v, label])],

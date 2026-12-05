@@ -4,6 +4,7 @@ const { fail, num, str, oneOf, round, dateParam, csvCell, money } = require('../
 const { audit } = require('../audit');
 const { supplierOf, checkSupplierPayment } = require('../cashbook');
 const { requireRole } = require('../auth');
+const { expenseDeductions } = require('../deductions');
 
 const manager = requireRole('manager');
 const METHODS = ['espèces', 'mobile money'];
@@ -60,8 +61,10 @@ module.exports = function expenseRoutes(db) {
 
     const byCategory = {};
     for (const e of rows) byCategory[e.category] = round((byCategory[e.category] || 0) + e.amount);
+    // The deductions made on each expense: who pays it back, how much, on which month.
+    const kept = expenseDeductions(db, rows.map((e) => e.id));
     res.json({
-      expenses: rows,
+      expenses: rows.map((e) => ({ ...e, kept: kept.get(e.id) || [] })),
       total: round(rows.reduce((t, e) => t + e.amount, 0)),
       byCategory: Object.entries(byCategory)
         .map(([category, amount]) => ({ category, amount }))
@@ -109,6 +112,8 @@ module.exports = function expenseRoutes(db) {
 
   router.delete('/expenses/:id', manager, (req, res) => {
     const current = getEditable(req.params.id);
+    const kept = expenseDeductions(db, [current.id]).get(current.id);
+    if (kept) fail(409, `Cette dépense est retenue sur ${[...new Set(kept.map((d) => d.agent))].join(', ')} : retirez d’abord la retenue.`, 'kept');
     db.prepare('DELETE FROM expenses WHERE id = ?').run(current.id);
     audit(db, req, {
       category: 'annulations',
