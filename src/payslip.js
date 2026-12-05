@@ -45,10 +45,10 @@ function payslipPdf({ staff, sheet, activity, vouchers = {}, stationName, now })
   if (sheet.deductions.length) {
     report.section('Retenues');
     report.table(
-      [{ label: 'Retenue', width: 3 }, { label: 'Crédit', width: 1 }, { label: 'Montant', align: 'right', width: 1 }],
+      [{ label: 'Retenue', width: 3 }, { label: 'État', width: 1 }, { label: 'Montant', align: 'right', width: 1 }],
       // Settled: the salary of the month was paid, the agent covered the credit; the customer paying it back
       // gives the money back to the agent (+).
-      sheet.deductions.map((d) => [deductionLabel(d, fmt.date), d.refund_of ? 'Payé par le client' : d.covered_at ? 'Réglé' : 'À régler', d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(d.amount)]),
+      sheet.deductions.map((d) => [deductionLabel(d, fmt.date), d.refund_of ? 'Payé par le client' : d.expense_id ? 'Dépense remboursée' : d.covered_at ? 'Réglé' : 'À régler', d.refund_of ? `+${fmt.money(-d.amount)}` : fmt.money(d.amount)]),
       { totals: sheet.deductions.length > 1 ? [['Total', '', fmt.money(sheet.deducted)]] : [] },
     );
   }

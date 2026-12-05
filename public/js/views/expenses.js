@@ -76,7 +76,15 @@ export async function renderExpenses(page, ctx) {
           {
             label: 'Description',
             wrap: true,
-            render: (e) => h('div', {}, h('div', {}, e.description), e.beneficiary ? h('div', { class: 'muted small' }, e.beneficiary) : null),
+            render: (e) =>
+              h(
+                'div',
+                {},
+                h('div', {}, `n°${e.id} · ${e.description}`),
+                e.beneficiary ? h('div', { class: 'muted small' }, e.beneficiary) : null,
+                // Paid back from an agent's pay: who, how much, which month.
+                (e.kept || []).map((k) => h('div', { class: 'muted small' }, `Retenue sur ${k.agent} · ${fmt.money(k.amount)} · ${monthName(k.pay_month)}`)),
+              ),
           },
           { label: 'Payée', render: (e) => (e.shift_id ? `Caisse, poste n°${e.shift_id}` : `${METHODS.find(([m]) => m === e.method)?.[1] || e.method}`) },
           { label: 'Saisie par', render: (e) => e.user_name || '—' },
@@ -110,20 +118,62 @@ function categoryBars(rows) {
   );
 }
 
+const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+
+// What is left to keep on an expense once its deductions are counted.
+const leftOn = (e) => Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
+
+// An expense paid back from an agent's pay: the agent, the amount (what is left on it at most).
+async function deductDialog(e, reload) {
+  let agents;
+  try {
+    agents = (await api.get('/staff')).agents.filter((a) => !a.left_on || a.left_on >= todayISO());
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  if (!agents.length) return toast('Aucun agent.', 'error');
+  const left = leftOn(e);
+  const ok = await formDialog({
+    title: `Retenue · dépense n°${e.id}`,
+    grid: false,
+    fields: [
+      { name: 'staffId', label: 'Sur qui', type: 'select', required: true, options: [['', 'Choisir…'], ...agents.map((a) => [a.id, a.name])] },
+      { name: 'amount', label: 'Montant retenu ($)', type: 'number', step: '0.01', min: '0.01', max: String(left), required: true, value: left.toFixed(2) },
+      { name: 'note', label: 'Remarque', placeholder: 'Facultatif' },
+    ],
+    submitLabel: 'Retenir',
+    onSubmit: (d) => api.post(`/staff/${d.staffId}/deductions`, { expenseId: e.id, amount: Number(String(d.amount).replace(',', '.')), note: d.note }),
+  });
+  if (ok) {
+    toast('Retenue enregistrée');
+    reload();
+  }
+}
+
 function rowActions(e, categories, ctx, reload) {
   if (flags.readonly) return e.shift_id ? ctx.navigate(`postes/${e.shift_id}`) : null;
+  // Kept from an agent's pay (not an agent's own pay): « Retenir sur un agent »; each deduction leads to its agent.
+  const deductions = e.staff_id
+    ? []
+    : [
+        leftOn(e) > 0.005 ? { label: 'Retenir sur un agent', onClick: () => deductDialog(e, reload) } : null,
+        ...[...new Map((e.kept || []).map((k) => [k.staff_id, k])).values()].map((k) => ({ label: `Voir ${k.agent}`, onClick: () => ctx.navigate(`agents/${k.staff_id}`) })),
+      ];
   if (e.shift_id) {
     actionSheet({
-      title: `Dépense du poste n°${e.shift_id}`,
+      title: `Dépense n°${e.id} · poste n°${e.shift_id}`,
       actions: [
         { label: `Voir le poste n°${e.shift_id}`, onClick: () => ctx.navigate(`postes/${e.shift_id}`) },
+        ...deductions,
       ].filter(Boolean),
     });
     return;
   }
   actionSheet({
-    title: `${e.description} · ${fmt.money(e.amount)}`,
+    title: `n°${e.id} · ${e.description} · ${fmt.money(e.amount)}`,
     actions: [
+      ...deductions,
       // An agent's advance or salary is changed from Agents.
       e.staff_id ? { label: 'Voir l’agent', onClick: () => ctx.navigate(`agents/${e.staff_id}`) } : { label: 'Modifier', onClick: () => expenseDialog(e, categories, reload) },
       {

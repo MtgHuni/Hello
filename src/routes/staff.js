@@ -332,9 +332,10 @@ module.exports = function staffRoutes(db, { mailer }) {
     const staff = staffRow(req.params.id);
     const b = req.body || {};
     const saleId = b.saleId ? Number(b.saleId) : null;
-    const expenseId = null; // money given to an agent is an advance (with its reason), not a deduction
-    if (!saleId) fail(400, 'Choisissez un crédit.');
-    const month = monthParam(b.month, 'Le mois') || currentMonth(db);
+    // An expense to pay back (from the expense itself, or chosen on the record): referred to precisely.
+    const expenseId = !saleId && b.expenseId ? Number(b.expenseId) : null;
+    if (!saleId && !expenseId) fail(400, 'Choisissez un crédit ou une dépense.');
+    const month = monthParam(b.month, 'Le mois') || openMonth(staff);
     const note = str(b.note, 'La remarque', { required: false, max: 200 }) || null;
     if (paidMonth(sheetOf(db, staff, month))) fail(409, `Le salaire ${ofMonth(month)} est déjà payé.`, 'month_paid');
     const id = transaction(db, () => {
@@ -344,7 +345,7 @@ module.exports = function staffRoutes(db, { mailer }) {
       const r = db
         .prepare("INSERT INTO staff_deductions (staff_id, sale_id, expense_id, source_at, amount, reason, pay_month, user_id, manual, note) VALUES (?, ?, ?, ?, ?, 'retenue', ?, ?, 1, ?)")
         .run(staff.id, saleId, expenseId, source.created_at, amount, month, req.user.id, note);
-      const what = saleId ? `crédit de ${source.customer_name}` : `dépense « ${source.description} »`;
+      const what = saleId ? `crédit de ${source.customer_name}` : `dépense n°${source.id} « ${source.description} » du ${source.expense_date}`;
       audit(db, req, { category: 'agents', action: 'staff_deduction', entity: 'staff', id: staff.id, summary: `Retenue sur le salaire ${ofMonth(month)} de ${staff.name} : ${money(amount)} (${what})` });
       return Number(r.lastInsertRowid);
     });

@@ -2959,12 +2959,13 @@ test('retenues saisies à la main : un crédit accordé ou une dépense saisie, 
   assert.deepStrictEqual([sheet.deducted, sheet.net], [0, 300]);
   const sources = (await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data;
   assert.deepStrictEqual(sources.credits.map((c) => [c.id, c.left]), [[sale, 60]]);
-  assert.deepStrictEqual(sources.expenses, []);
+  // Every expense of the last three months can be kept, the ones not given to an agent.
+  assert.ok(sources.expenses.some((e) => e.id === expense && e.left === 25));
 
   // Kept by hand: part of the credit, the whole expense; never more than what is left.
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 70, month })).status, 400);
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 40, month, note: 'moitié' })).status, 201);
-  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, month })).status, 400);
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: expense, amount: 26, month })).status, 400);
   const kept = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 5, month });
   assert.strictEqual(kept.status, 201);
   sheet = (await admin('GET', `/api/staff/${agent.id}`)).data.months[0];
@@ -3120,6 +3121,39 @@ test('migration 42 : une retenue réglée ne laisse plus de règlement au client
   assert.strictEqual(old.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
   old.close();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('retenues : une dépense retenue sur un agent, référencée précisément', async () => {
+  const crypto = require('node:crypto');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(crypto.createHash('sha256').update(token).digest('hex'), adminId);
+  const admin = async (method, url, body) => {
+    const res = await fetch(baseUrl + url, { method, headers: { Cookie: `sid=${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
+  const agent = (await admin('POST', '/api/staff', { name: 'Agent Dépense', function: 'Gardien', hiredOn: `${month}-01`, payFrom: month, salary: 100 })).data;
+  const exp = (await admin('POST', '/api/expenses', { category: 'Électricité', amount: 30, description: 'Pneu crevé', method: 'espèces' })).data;
+  // Kept from the agent's pay, the expense named: what is left on it at most.
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: exp.id, amount: 40 })).status, 400);
+  const r20 = await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: exp.id, amount: 20 });
+  assert.strictEqual(r20.status, 201, JSON.stringify(r20.data));
+  const sources = (await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data;
+  assert.strictEqual(sources.expenses.find((e) => e.id === exp.id).left, 10);
+  const listed = (await admin('GET', '/api/expenses')).data.expenses.find((e) => e.id === exp.id);
+  assert.deepStrictEqual(listed.kept.map((k) => [k.agent, k.amount, k.pay_month]), [['Agent Dépense', 20, month]]);
+  const rec = (await admin('GET', `/api/staff/${agent.id}`)).data;
+  const d = rec.months[0].deductions.find((x) => x.expense_id === exp.id);
+  assert.strictEqual(rec.months[0].deducted, 20);
+  assert.strictEqual(d.expense_description, 'Pneu crevé');
+  // Not removed while kept; the deduction removed, it can go.
+  assert.strictEqual((await admin('DELETE', `/api/expenses/${exp.id}`)).data.code, 'kept');
+  assert.strictEqual((await admin('DELETE', `/api/staff/${agent.id}/deductions/${d.id}`)).status, 204);
+  assert.strictEqual((await admin('DELETE', `/api/expenses/${exp.id}`)).status, 204);
+  // An agent's own pay is never kept as an expense.
+  const adv = (await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 5, source: 'espèces' })).data;
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: adv.id, amount: 5 })).data.code, 'not_deductible');
 });
 
 test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au mois suivant', async () => {
