@@ -1,4 +1,5 @@
 const express = require('express');
+const { expenseDeductions } = require('../deductions');
 const { EXPENSE_CATEGORIES, SALARY, SUPPLIER_PAYMENT, getSettings } = require('../db');
 const { supplierOf, checkSupplierPayment } = require('../cashbook');
 
@@ -58,6 +59,9 @@ module.exports = function shiftRoutes(db) {
       )
       .all(id);
     shift.expenses = db.prepare('SELECT e.*, us.name AS user_name FROM expenses e LEFT JOIN users us ON us.id = e.user_id WHERE e.shift_id = ? ORDER BY e.id').all(id);
+    // Expenses kept from an agent's pay: who pays them back.
+    const kept = expenseDeductions(db, shift.expenses.map((e) => e.id));
+    shift.expenses = shift.expenses.map((e) => ({ ...e, kept: kept.get(e.id) || [] }));
     shift.momo = db
       .prepare(
         `SELECT ms.*, p.name AS product_name, us.name AS user_name FROM momo_sales ms JOIN products p ON p.id = ms.product_id LEFT JOIN users us ON us.id = ms.user_id
@@ -690,6 +694,8 @@ module.exports = function shiftRoutes(db) {
     const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(req.params.id);
     if (!shift) fail(404, 'Poste introuvable.');
     const { table, item } = cancellable(req, shift);
+    const kept = table === 'expenses' && expenseDeductions(db, [item.id]).get(item.id);
+    if (kept) fail(409, `Cette dépense est retenue sur ${[...new Set(kept.map((d) => d.agent))].join(', ')} : retirez d’abord la retenue.`, 'kept');
     transaction(db, () => {
       // A sale confirmed from a customer's request: the request is cancelled with it.
       if (table === 'sales') db.prepare("UPDATE purchase_requests SET sale_id = NULL, status = 'cancelled' WHERE sale_id = ?").run(item.id);

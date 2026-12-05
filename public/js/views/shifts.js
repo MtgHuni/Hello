@@ -7,6 +7,7 @@ import { reportCard } from './relay.js';
 import { meterPhotoLink } from '../photo.js';
 import { renderShiftStatus } from './shiftStatus.js';
 import { creditAgentDialog } from './staff.js';
+import { deductDialog, leftOn } from './expenses.js';
 
 // Money handed over, in dollars.
 const declared = (s) => (s.cash || 0) + (s.change_left || 0) + (s.francs || 0) + (s.mobile_money || 0);
@@ -136,6 +137,8 @@ function operationMenu(ctx, shift, kind, item, reload) {
       kind === 'expenses' && item.staff_id ? { label: 'Voir l’agent', onClick: () => ctx.navigate(`agents/${item.staff_id}`) } : { label: `Corriger ${KIND_TITLE[kind]}`, onClick: () => editOperation(ctx, shift, kind, item, reload) },
       // Deductions from an agent's pay: an expense kept, the agent of a credit (admin).
       kind === 'sales' && canAdmin() ? { label: 'Accordé par…', onClick: () => creditAgentDialog(item, reload) } : null,
+      kind === 'expenses' && !item.staff_id && leftOn(item) > 0.005 ? { label: 'Retenir sur un agent', onClick: () => deductDialog(item, reload) } : null,
+      ...(kind === 'expenses' ? [...new Map((item.kept || []).map((k) => [k.staff_id, k])).values()].map((k) => ({ label: `Voir ${k.agent}`, onClick: () => ctx.navigate(`agents/${k.staff_id}`) })) : []),
       {
         label: `Annuler ${KIND_TITLE[kind]}`,
         destructive: true,
@@ -463,7 +466,18 @@ export function shiftSummary(shift, tolerance, onEdit = null) {
             [
               { label: 'Heure', render: (e) => fmt.time(e.created_at) },
               { label: 'Catégorie', key: 'category' },
-              { label: 'Description', wrap: true, render: (e) => e.description + (e.beneficiary ? ` · ${e.beneficiary}` : '') },
+              {
+                label: 'Description',
+                wrap: true,
+                render: (e) =>
+                  h(
+                    'div',
+                    {},
+                    h('div', {}, `n°${e.id} · ${e.description}${e.beneficiary ? ` · ${e.beneficiary}` : ''}`),
+                    // Paid back from an agent's pay.
+                    (e.kept || []).map((k) => h('div', { class: 'muted small' }, `Retenue sur ${k.agent} · ${fmt.money(k.amount)}`)),
+                  ),
+              },
               { label: 'Montant', align: 'right', render: (e) => fmt.money(e.amount) },
             ],
             shift.expenses,
