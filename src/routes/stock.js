@@ -78,6 +78,18 @@ module.exports = function stockRoutes(db) {
         )
         .run(SUPPLIER_PAYMENT, amount, `Livraison ${tank.name}, ${liters} L`, supplier, reference, openShift().id, req.user.id).lastInsertRowid,
     );
+  // The tanker driver's trip, paid with the delivery: an expense « Transport » from the till, the mobile money
+  // or the open shift's money (2026-12-06, the user's request: « les 15 $ qu'on paie à chaque fois »).
+  const TRIP_SOURCES = ['espèces', 'mobile money', 'poste'];
+  const tripExpense = (req, { deliveryId, tank, supplier, amount, source }) =>
+    Number(
+      db
+        .prepare(
+          `INSERT INTO expenses (expense_date, category, amount, description, beneficiary, method, shift_id, user_id)
+           VALUES (date('now', 'localtime'), 'Transport', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(amount, `Course du ravitailleur · livraison n°${deliveryId} (${tank.name})`, supplier, source === 'poste' ? 'espèces' : source, source === 'poste' ? openShift().id : null, req.user.id).lastInsertRowid,
+    );
   // The expense of a delivery can only change while its shift is open (a closed shift is reconciled).
   const linkedExpense = (d) => {
     const e = d.expense_id && db.prepare('SELECT e.*, s.status AS shift_status FROM expenses e JOIN shifts s ON s.id = e.shift_id WHERE e.id = ?').get(d.expense_id);
@@ -101,9 +113,9 @@ module.exports = function stockRoutes(db) {
     res.json(
       db
         .prepare(
-          `SELECT d.*, t.name AS tank_name, p.name AS product_name, u.name AS user_name
+          `SELECT d.*, t.name AS tank_name, p.name AS product_name, u.name AS user_name, te.amount AS trip_amount
            FROM deliveries d JOIN tanks t ON t.id = d.tank_id JOIN products p ON p.id = t.product_id
-           LEFT JOIN users u ON u.id = d.user_id
+           LEFT JOIN users u ON u.id = d.user_id LEFT JOIN expenses te ON te.id = d.trip_expense_id
            WHERE (? IS NULL OR d.tank_id = ?)
            ORDER BY d.id DESC LIMIT 200`,
         )
@@ -124,6 +136,11 @@ module.exports = function stockRoutes(db) {
     const supplier = str(b.supplier, 'Le fournisseur', { required: false, max: 100 });
     const reference = str(b.reference, 'La référence', { required: false, max: 100 });
     const { payment, payMethod } = paymentOf(b);
+    // The driver's trip, as sent by the form (prefilled with the station's amount; empty or 0: none), and
+    // where it is paid from.
+    const trip = round(b.tripFee === undefined || b.tripFee === null || b.tripFee === '' ? 0 : num(b.tripFee, 'La course du ravitailleur', { min: 0, max: 10000 }));
+    const tripSource = trip > 0 ? oneOf(b.tripSource || 'poste', 'D’où sort la course', TRIP_SOURCES) : null;
+    if (tripSource === 'poste') openShift();
     const computed = unitCost ? round(unitCost * received) : null;
     const amount = b.amount === undefined || b.amount === '' || b.amount === null ? computed : round(num(b.amount, 'Le montant de la facture', { min: 0.01, max: 1e9 }));
     checkPayment(payment, supplier, amount);
@@ -143,6 +160,10 @@ module.exports = function stockRoutes(db) {
       if (payment === 'shift') {
         const expenseId = shiftExpense(req, { tank, liters: received, supplier: supplierName(supplier), reference, amount });
         db.prepare('UPDATE deliveries SET expense_id = ? WHERE id = ?').run(expenseId, r.lastInsertRowid);
+      }
+      if (trip > 0) {
+        const tripId = tripExpense(req, { deliveryId: Number(r.lastInsertRowid), tank, supplier: supplierName(supplier), amount: trip, source: tripSource });
+        db.prepare('UPDATE deliveries SET trip_expense_id = ? WHERE id = ?').run(tripId, r.lastInsertRowid);
       }
       db.prepare('UPDATE tanks SET book_stock = ? WHERE id = ?').run(round(tank.book_stock + received), tank.id);
       saveReadings(readings, 'delivery', Number(r.lastInsertRowid));

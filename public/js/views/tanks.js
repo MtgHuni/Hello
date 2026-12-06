@@ -33,7 +33,7 @@ export async function renderTanks(page, ctx) {
       'Cuves',
       null,
       edit(button('Jaugeage', whenOpen('le jaugeage', () => dipDialog(active, meters, reload)), { variant: 'secondary', iconName: 'ruler' })),
-      edit(button('Livraison', whenOpen('la livraison', () => deliveryDialog(active, sup.names, meters, reload)), { iconName: 'truck' })),
+      edit(button('Livraison', whenOpen('la livraison', () => deliveryDialog(active, sup.names, meters, reload, ctx.state.settings)), { iconName: 'truck' })),
     ),
     h(
       'div',
@@ -99,6 +99,7 @@ export async function renderTanks(page, ctx) {
               },
               { label: 'Montant', align: 'right', render: (d) => (d.amount ? fmt.money(d.amount) : d.unit_cost ? fmt.money(d.unit_cost * d.liters_received) : '—') },
               { label: 'Paiement', render: (d) => (d.payment === 'credit' ? creditBadge(d) : d.payment === 'prepaid' ? 'Déjà payée' : d.payment === 'shift' ? 'Argent du poste' : d.payment === 'cash' ? 'Caisse' : '—') },
+              { label: 'Course', align: 'right', render: (d) => (d.trip_amount ? fmt.money(d.trip_amount) : '—') },
             ],
             deliveries,
             { empty: 'Aucune livraison enregistrée.', onRowClick: flags.readonly ? undefined : (d) => deliveryEditDialog(d, active, sup.names, reload) },
@@ -151,7 +152,12 @@ function meterFields(meters) {
   return { host, show, read };
 }
 
-async function deliveryDialog(tanks, supplierNames, meters, reload) {
+const TRIP_SOURCES = [
+  ['poste', 'Argent du poste'],
+  ['espèces', 'Caisse'],
+  ['mobile money', 'Mobile money'],
+];
+async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {}) {
   if (!tanks.length) return toast('Ajoutez d’abord une cuve.', 'error');
   const named = nameChips(supplierNames);
   const index = meterFields(meters);
@@ -179,6 +185,9 @@ async function deliveryDialog(tanks, supplierNames, meters, reload) {
       { name: 'unitCost', label: 'Prix d’achat ($/L)', type: 'number', step: '0.001', min: '0', onInput: update },
       { name: 'payment', label: 'Paiement', type: 'segment', full: true, options: PAYMENTS, onInput: update },
       { name: 'total', type: 'node', node: total },
+      // The tanker driver's trip, paid with every delivery (the station's amount, 0: none).
+      { name: 'tripFee', label: 'Course du ravitailleur ($)', type: 'number', step: '0.01', min: '0', value: settings.deliveryTrip ?? 15 },
+      { name: 'tripSource', label: 'Course payée avec', type: 'segment', full: true, options: TRIP_SOURCES, value: 'poste' },
     ],
     onSubmit: async (d, form) => {
       if (d.payment === 'credit' && !d.unitCost) throw new Error('Indiquez le prix d’achat : c’est ce que la station devra au fournisseur.');
