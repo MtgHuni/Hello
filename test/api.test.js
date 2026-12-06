@@ -3163,6 +3163,33 @@ test('retenues : une dépense retenue sur un agent, référencée précisément'
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: adv.id, amount: 5 })).data.code, 'not_deductible');
 });
 
+test('livraison : la course du ravitailleur payée avec, une dépense « Transport »', async () => {
+  const crypto = require('node:crypto');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(crypto.createHash('sha256').update(token).digest('hex'), adminId);
+  const admin = async (method, url, body) => {
+    const res = await fetch(baseUrl + url, { method, headers: { Cookie: `sid=${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('deliveries') WHERE name = 'trip_expense_id'").get(), 'version 44');
+  assert.strictEqual((await admin('GET', '/api/auth/me')).data.settings.deliveryTrip, 15);
+  db.prepare('UPDATE shifts SET station_closed_at = NULL WHERE status = ?').run('open');
+  const tank = db.prepare('SELECT id FROM tanks ORDER BY id LIMIT 1').get();
+  const d = await admin('POST', '/api/deliveries', { tankId: tank.id, litersOrdered: 1, litersReceived: 1, unitCost: 1, payment: 'prepaid', tripFee: 15, tripSource: 'espèces', force: true });
+  assert.strictEqual(d.status, 201, JSON.stringify(d.data));
+  const trip = db.prepare('SELECT * FROM expenses WHERE id = ?').get(d.data.trip_expense_id);
+  assert.deepStrictEqual([trip.category, trip.amount, trip.method, trip.shift_id], ['Transport', 15, 'espèces', null]);
+  assert.match(trip.description, new RegExp(`Course du ravitailleur · livraison n°${d.data.id}`));
+  assert.strictEqual((await admin('GET', '/api/deliveries')).data.find((x) => x.id === d.data.id).trip_amount, 15);
+  // 0 or nothing: no trip.
+  const none = await admin('POST', '/api/deliveries', { tankId: tank.id, litersOrdered: 1, litersReceived: 1, payment: 'prepaid', tripFee: 0, force: true });
+  assert.strictEqual(none.data.trip_expense_id, null);
+  // The station's amount, changed in Réglages.
+  assert.strictEqual((await admin('PUT', '/api/settings', { deliveryTrip: 20 })).status, 200);
+  assert.strictEqual((await admin('GET', '/api/auth/me')).data.settings.deliveryTrip, 20);
+});
+
 test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au mois suivant', async () => {
   const crypto = require('node:crypto');
   const token = crypto.randomBytes(32).toString('base64url');

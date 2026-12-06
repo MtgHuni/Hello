@@ -701,11 +701,13 @@ const MIGRATIONS = [
   // Version 43: a credit over a month old is kept by itself (auto); « Pardonner » moves it to the next
   // month (deduction_skips.month: not kept again by itself that month).
   ['staff_deductions', 'auto', 'INTEGER NOT NULL DEFAULT 0'],
+  // Version 44: the tanker driver's trip paid with a delivery (an expense « Transport »).
+  ['deliveries', 'trip_expense_id', 'INTEGER REFERENCES expenses(id)'],
   ['deduction_skips', 'month', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 43;
+const SCHEMA_VERSION = 44;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
@@ -781,6 +783,7 @@ const DEFAULT_SETTINGS = {
   subscriber_grace_days: '5', // days after month end for subscribers to pay
   closing_time: '15:30', // the manager closes the shift every day at this time
   station_phone: '+243974105000', // shown at the bottom of the client space
+  delivery_trip: '15', // dollars: the tanker driver's trip, paid with each delivery (an expense « Transport »; 0: none)
   shift_transport: '0', // dollars: an expense « Transport » added to every shift when it opens (0: none)
   ask_month_limit: '50', // questions to Claude per month, for the whole station (0: none)
   photo_reading: '1', // '0': the photos read by Claude (meters, plates, notebook) switched off, the indexes typed
@@ -1009,6 +1012,7 @@ function getSettings(db) {
     closingTime: s.closing_time,
     stationPhone: s.station_phone || '',
     shiftTransport: Number(s.shift_transport || 0),
+    deliveryTrip: Number(s.delivery_trip ?? 15),
     askMonthLimit: Number(s.ask_month_limit ?? 50),
     photoReading: s.photo_reading !== '0',
     // Salaries go through Agents, a supplier's payment through Cuves (2026-11-17, the user's choice).
