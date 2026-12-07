@@ -10,3 +10,6 @@ videos/*/.hyperframes/
 videos/*/.thumbnails/
 photos/
 review.db*
+
+# Moteur Impeccable : téléchargé et vérifié par le lanceur au premier lancement
+.claude/skills/impeccable/scripts/bin/
