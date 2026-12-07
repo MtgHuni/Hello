@@ -4,6 +4,7 @@
 // automatic rows of version 32 are left over and never counted.
 const { round, fail } = require('./util');
 const { creditAllocation } = require('./loyalty');
+const { isShiftTransport } = require('./transport');
 
 // The payment method once written for a credit settled by a deduction (versions 41 only, removed by 42).
 const DEDUCTION_METHOD = 'retenue sur salaire';
@@ -62,6 +63,7 @@ function deductionSources(db, staff) {
     .prepare(
       `SELECT id, created_at, expense_date, amount, category, description, beneficiary, shift_id FROM expenses
        WHERE staff_id IS NULL AND expense_date >= date('now', 'localtime', '-3 months')
+         AND (client_ref IS NULL OR client_ref != 'transport-' || shift_id)
        ORDER BY expense_date DESC, id DESC`,
     )
     .all()
@@ -89,8 +91,10 @@ function checkSource(db, staff, { saleId, expenseId }) {
 
 // An expense kept from an agent's pay: what is left to keep on it (any agent).
 function expenseSource(db, expenseId) {
-  const e = db.prepare('SELECT id, created_at, expense_date, amount, category, description, staff_id, shift_id FROM expenses WHERE id = ?').get(expenseId);
+  const e = db.prepare('SELECT id, created_at, expense_date, amount, category, description, staff_id, shift_id, client_ref FROM expenses WHERE id = ?').get(expenseId);
   if (!e) fail(400, 'Cette dépense n’existe plus.', 'not_deductible');
+  // The shift's transport (Réglages) is the station's, never kept from an agent.
+  if (isShiftTransport(e)) fail(400, 'Le transport du poste ne se retient pas.', 'not_deductible');
   if (e.staff_id) fail(400, 'C’est déjà de l’argent donné à un agent (avance ou salaire).', 'not_deductible');
   const left = round(e.amount - keptOn(db, { expenseId: e.id, at: e.created_at }));
   if (left < 0.005) fail(400, 'Cette dépense est déjà retenue en entier.', 'not_deductible');

@@ -3158,6 +3158,12 @@ test('retenues : une dépense retenue sur un agent, référencée précisément'
   const onShift = (await admin('GET', `/api/shifts/${open.id}`)).data.expenses.find((e) => e.id === sExp);
   assert.deepStrictEqual(onShift.kept.map((k) => [k.agent, k.amount]), [['Agent Dépense', 12]]);
   assert.strictEqual((await admin('DELETE', `/api/shifts/${open.id}/expenses/${sExp}`)).data.code, 'kept');
+  // The shift's transport is the station's: never listed, never kept.
+  const transport =
+    db.prepare('SELECT id FROM expenses WHERE client_ref = ?').get(`transport-${open.id}`)?.id ??
+    Number(db.prepare("INSERT INTO expenses (expense_date, category, amount, description, method, shift_id, user_id, client_ref) VALUES (date('now', 'localtime'), 'Transport', 5, 'Transport du poste', 'espèces', ?, ?, ?)").run(open.id, adminId, `transport-${open.id}`).lastInsertRowid);
+  assert.ok(!(await admin('GET', `/api/staff/${agent.id}/deductions/sources`)).data.expenses.some((e) => e.id === transport));
+  assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: transport, amount: 5 })).data.code, 'not_deductible');
   // An agent's own pay is never kept as an expense.
   const adv = (await admin('POST', `/api/staff/${agent.id}/advances`, { amount: 5, source: 'espèces' })).data;
   assert.strictEqual((await admin('POST', `/api/staff/${agent.id}/deductions`, { expenseId: adv.id, amount: 5 })).data.code, 'not_deductible');

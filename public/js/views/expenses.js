@@ -122,7 +122,9 @@ const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet'
 const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
 // What is left to keep on an expense once its deductions are counted.
-export const leftOn = (e) => Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
+// The shift's transport (Réglages) is never kept from an agent.
+export const leftOn = (e) =>
+  e.client_ref && e.client_ref === `transport-${e.shift_id}` ? 0 : Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
 
 // An expense paid back from an agent's pay: the agent, the amount (what is left on it at most).
 export async function deductDialog(e, reload) {
