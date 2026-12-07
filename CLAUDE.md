@@ -4,6 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Fuel station management app (gasoil/essence) for a station in Goma, DRC: amounts in US dollars, timezone `Africa/Lubumbashi`. All UI text, server error messages and the README are in **French**; keep it that way. `README.md` documents the business rules (reconciliation formula, customer categories, combos) and is the reference when behavior is in doubt.
 
+## Agent system
+
+Huni's plain-file agent system (memory, briefs, skills, evals, taste shared by all his projects) is the private repository `MtgHuni/agent-system`. When a task needs it (a new kind of task, a recurring job, an evening review, updating what you learned about him), attach it with `add_repo` and follow its `AGENTS.md`. This file stays the authority for the station; update `projects/station-goma.md` there when the station's open topics change.
+
 ## Working with the user
 
 Standing rules the user gave from 2026-10-05 to 2026-10-08; follow them on every task.
