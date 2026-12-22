@@ -705,11 +705,14 @@ const MIGRATIONS = [
   ['deliveries', 'trip_expense_id', 'INTEGER REFERENCES expenses(id)'],
   // Version 45: a trip to pay later, owed to the driver until paid (trip_expense_id set).
   ['deliveries', 'trip_due', 'REAL'],
+  // Version 46: a credit paid at the pump keeps when it was paid, so a relief's report made before stays as it was.
+  ['sales', 'settled_at', 'TEXT'],
+  ['sales', 'settled_from', 'INTEGER'],
   ['deduction_skips', 'month', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 45;
+const SCHEMA_VERSION = 46;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
@@ -933,6 +936,15 @@ function openDb(file) {
     // Credit sales only earn their combos once paid: recompute every balance.
     const { refreshCustomer } = require('./loyalty');
     for (const { id } of db.prepare('SELECT id FROM customers').all()) refreshCustomer(db, id);
+  }
+  if (version < 46) {
+    // Version 46: the part of a credit paid at the pump written as its own row (created when paid) names the
+    // credit it came from (same shift, customer, fuel and price, written in the same second as the payment's journal).
+    db.exec(`UPDATE sales SET settled_at = created_at, settled_from = (
+        SELECT o.id FROM sales o WHERE o.shift_id = sales.shift_id AND o.customer_id = sales.customer_id AND o.product_id = sales.product_id
+          AND o.unit_price = sales.unit_price AND o.id < sales.id AND o.created_at < sales.created_at ORDER BY o.id DESC LIMIT 1)
+      WHERE kind = 'paid' AND settled_ref IS NOT NULL AND settled_from IS NULL
+        AND EXISTS (SELECT 1 FROM audit_log a WHERE a.action = 'credit_paid_in_shift' AND a.created_at = sales.created_at)`);
   }
   if (version < 42) {
     // Version 42: a deduction no longer writes a customer's payment; the credit is covered, still owed.

@@ -1367,6 +1367,26 @@ test('crédit payé pendant son propre poste : une vente payée, ni crédit ni r
   now = await totals();
   assert.deepStrictEqual([now.credits, now.payments], [start.credits, round2(start.payments + 5)]);
   assert.ok((await gerant('GET', '/api/audit?category=postes')).data.some((x) => x.action === 'credit_paid_in_shift'));
+
+  // A relief made before the customer paid keeps its figures (2026-12-22: −14,50 $ appeared on a morning relief
+  // once a credit taken before it was paid in the afternoon), the credit paid whole or in part.
+  const { periodReport } = require('../src/checkpoints');
+  const open = db.prepare('SELECT * FROM shifts WHERE id = ?').get(shift.id);
+  const relief = { kind: 'releve', at: db.prepare("SELECT datetime('now', '-1 hour') AS t").get().t, meters: new Map(), cash: 0 };
+  const reliefCredits = () => periodReport(db, open, [], relief).credits;
+  const c = (await gerant('POST', '/api/customers', { type: 'individual', name: 'Idi Matin' })).data;
+  const early = (await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: c.id, nozzleId: nozzle.nozzle_id, amount: 21.75 })).data;
+  const d = (await gerant('POST', '/api/customers', { type: 'individual', name: 'Idi Entier' })).data;
+  const whole = (await gerant('POST', `/api/shifts/${shift.id}/sales`, { customerId: d.id, nozzleId: nozzle.nozzle_id, amount: 8 })).data;
+  db.prepare("UPDATE sales SET created_at = datetime('now', '-2 hours') WHERE id IN (?, ?)").run(early.id, whole.id);
+  const before = reliefCredits();
+  await gerant('POST', `/api/shifts/${shift.id}/payments`, { customerId: c.id, amount: 14.5, method: 'espèces' });
+  await gerant('POST', `/api/shifts/${shift.id}/payments`, { customerId: d.id, amount: 8, method: 'espèces' });
+  assert.strictEqual(db.prepare('SELECT amount FROM sales WHERE id = ?').get(early.id).amount, 7.25);
+  assert.strictEqual(reliefCredits(), before, 'le relais ne bouge pas');
+  // Seen now, both are paid: no credit any more.
+  const now2 = periodReport(db, open, [], { kind: 'releve', at: db.prepare("SELECT datetime('now', '+1 minute') AS t").get().t, meters: new Map(), cash: 0 });
+  assert.ok(!now2.operations.some((o) => o.type === 'Crédit' && ['Idi Matin', 'Idi Entier'].includes(o.label) && o.amount !== 7.25));
 });
 
 test('photo d’un compteur : l’index lu revient au formulaire, rien n’est enregistré', async () => {
