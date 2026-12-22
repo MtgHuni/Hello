@@ -81,8 +81,9 @@ module.exports = function stockRoutes(db) {
   // The tanker driver's trip, paid with the delivery: an expense « Transport » from the till, the mobile money
   // or the open shift's money (2026-12-06, the user's request: « les 15 $ qu'on paie à chaque fois »).
   const TRIP_SOURCES = ['espèces', 'mobile money', 'poste'];
-  // « Plus tard »: the trip is owed (deliveries.trip_due) until « Payer la course » (2026-12-22, the user's request).
-  const LATER = 'plus tard';
+  // « À crédit »: the trip is owed (deliveries.trip_due) until « Payer la course » (2026-12-22, the user's request;
+  // 'plus tard' was its first name, still accepted).
+  const LATER = 'credit';
   const tripExpense = (req, { deliveryId, tank, supplier, amount, source }) =>
     Number(
       db
@@ -142,7 +143,7 @@ module.exports = function stockRoutes(db) {
     // The driver's trip, as sent by the form (prefilled with the station's amount; empty or 0: none), and
     // where it is paid from.
     const trip = round(b.tripFee === undefined || b.tripFee === null || b.tripFee === '' ? 0 : num(b.tripFee, 'La course du ravitailleur', { min: 0, max: 10000 }));
-    const tripSource = trip > 0 ? oneOf(b.tripSource || 'poste', 'D’où sort la course', [...TRIP_SOURCES, LATER]) : null;
+    const tripSource = trip > 0 ? oneOf(b.tripSource === 'plus tard' ? LATER : b.tripSource || 'poste', 'D’où sort la course', [...TRIP_SOURCES, LATER]) : null;
     if (tripSource === 'poste') openShift();
     const computed = unitCost ? round(unitCost * received) : null;
     const amount = b.amount === undefined || b.amount === '' || b.amount === null ? computed : round(num(b.amount, 'Le montant de la facture', { min: 0.01, max: 1e9 }));
