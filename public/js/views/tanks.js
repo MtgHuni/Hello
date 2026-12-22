@@ -63,6 +63,7 @@ export async function renderTanks(page, ctx) {
       )),
     ),
     suppliersCard(sup, reload),
+    tripsCard(deliveries.filter((d) => d.trip_owed > 0), reload),
     h(
       'section',
       { class: 'card flush section' },
@@ -99,7 +100,7 @@ export async function renderTanks(page, ctx) {
               },
               { label: 'Montant', align: 'right', render: (d) => (d.amount ? fmt.money(d.amount) : d.unit_cost ? fmt.money(d.unit_cost * d.liters_received) : '—') },
               { label: 'Paiement', render: (d) => (d.payment === 'credit' ? creditBadge(d) : d.payment === 'prepaid' ? 'Déjà payée' : d.payment === 'shift' ? 'Argent du poste' : d.payment === 'cash' ? 'Caisse' : '—') },
-              { label: 'Course', align: 'right', render: (d) => (d.trip_amount ? fmt.money(d.trip_amount) : '—') },
+              { label: 'Course', align: 'right', render: (d) => (d.trip_owed ? h('span', { class: 'variance-neg' }, `${fmt.money(d.trip_owed)} à payer`) : d.trip_amount ? fmt.money(d.trip_amount) : '—') },
             ],
             deliveries,
             { empty: 'Aucune livraison enregistrée.', onRowClick: flags.readonly ? undefined : (d) => deliveryEditDialog(d, active, sup.names, reload) },
@@ -157,6 +158,23 @@ const TRIP_SOURCES = [
   ['espèces', 'Caisse'],
   ['mobile money', 'Mobile money'],
 ];
+// The trip paid later: owed until paid.
+const TRIP_CHOICES = [...TRIP_SOURCES, ['plus tard', 'Plus tard']];
+
+// A trip owed, paid now.
+async function payTripDialog(d, reload) {
+  const ok = await formDialog({
+    title: `Course · livraison n°${d.id}`,
+    grid: false,
+    fields: [{ name: 'source', label: `${fmt.money(d.trip_owed)} payée avec`, type: 'segment', full: true, options: TRIP_SOURCES, value: 'poste' }],
+    submitLabel: 'Payer la course',
+    onSubmit: (v) => api.post(`/deliveries/${d.id}/trip`, { source: v.source }),
+  });
+  if (ok) {
+    toast('Course payée');
+    reload();
+  }
+}
 async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {}) {
   if (!tanks.length) return toast('Ajoutez d’abord une cuve.', 'error');
   const named = nameChips(supplierNames);
@@ -187,7 +205,7 @@ async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {
       { name: 'total', type: 'node', node: total },
       // The tanker driver's trip, paid with every delivery (the station's amount, 0: none).
       { name: 'tripFee', label: 'Course du ravitailleur ($)', type: 'number', step: '0.01', min: '0', value: settings.deliveryTrip ?? 15 },
-      { name: 'tripSource', label: 'Course payée avec', type: 'segment', full: true, options: TRIP_SOURCES, value: 'poste' },
+      { name: 'tripSource', label: 'Course payée avec', type: 'segment', full: true, options: TRIP_CHOICES, value: 'poste' },
     ],
     onSubmit: async (d, form) => {
       if (d.payment === 'credit' && !d.unitCost) throw new Error('Indiquez le prix d’achat : c’est ce que la station devra au fournisseur.');
@@ -268,6 +286,25 @@ async function deliveryEditDialog(d, tanks, supplierNames, reload) {
 
 // The suppliers with their contacts, what the station owes them (deliveries on credit), and their payment.
 // Touching a row pays the supplier, or lets the admin change its record (name, phone, e-mail).
+// The tanker driver's trips paid later: owed until « Payer » (only when there are some).
+function tripsCard(owed, reload) {
+  if (!owed.length) return null;
+  return h(
+    'section',
+    { class: 'card flush section' },
+    cardHeader('Courses du ravitailleur', `${fmt.money(owed.reduce((t, d) => t + d.trip_owed, 0))} à payer`),
+    table(
+      [
+        { label: 'Date', render: (d) => fmt.dateTime(d.created_at) },
+        { label: 'Livraison', render: (d) => `n°${d.id} · ${d.tank_name}${d.supplier ? ` · ${d.supplier}` : ''}` },
+        { label: 'À payer', align: 'right', render: (d) => h('strong', { class: 'variance-neg' }, fmt.money(d.trip_owed)) },
+      ],
+      owed,
+      { onRowClick: flags.readonly ? undefined : (d) => payTripDialog(d, reload) },
+    ),
+  );
+}
+
 function suppliersCard(sup, reload) {
   const list = sup.suppliers;
   if (!list.length && !canAdmin()) return null;
