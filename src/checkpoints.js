@@ -75,7 +75,15 @@ function periodReport(db, shift, readings, end) {
   // Subscribers pay more than the pump price used for the indexes.
   const surcharge = surchargeOf(changes, readings, sales);
   const sold = round(nozzles.reduce((t, n) => t + n.amount, 0) + surcharge);
-  const credits = round(sales.filter((s) => s.kind === 'credit').reduce((t, s) => t + s.amount, 0));
+  // A credit of the period paid at the pump only after `end` was still a credit then (2026-12-22: a relief's
+  // report must not move when a customer pays later): the whole credit turned paid, or the part paid apart.
+  const settledLater = (s) => s.kind === 'paid' && s.settled_ref && s.settled_at && s.settled_at > end.at && !s.settled_from;
+  const inPeriodIds = sales.map((s) => s.id);
+  const partsLater = inPeriodIds.length
+    ? db.prepare(`SELECT * FROM sales WHERE shift_id = ? AND settled_from IN (${inPeriodIds.map(() => '?').join(',')}) AND created_at > ?`).all(shift.id, ...inPeriodIds, end.at)
+    : [];
+  const asCredit = [...sales.filter((s) => s.kind === 'credit'), ...sales.filter(settledLater), ...partsLater];
+  const credits = round(asCredit.reduce((t, s) => t + s.amount, 0));
   const combos = round(sales.filter((s) => s.kind === 'combo').reduce((t, s) => t + s.amount, 0));
   const paid = round(payments.reduce((t, p) => t + p.amount, 0));
   const spent = round(expenses.reduce((t, e) => t + e.amount, 0));
@@ -111,7 +119,11 @@ function periodReport(db, shift, readings, end) {
     handed,
     variance: round(handed - expected),
     operations: [
-      ...sales.filter((s) => s.kind !== 'paid').map((s) => ({ at: s.created_at, type: s.kind === 'combo' ? 'Combos' : 'Crédit', label: customerName.get(s.customer_id) || '', amount: s.amount })),
+      ...sales.filter((s) => s.kind === 'combo').map((s) => ({ at: s.created_at, type: 'Combos', label: customerName.get(s.customer_id) || '', amount: s.amount })),
+      // Each credit as it stood at `end` (with the part paid after it).
+      ...sales
+        .filter((s) => s.kind === 'credit' || settledLater(s))
+        .map((s) => ({ at: s.created_at, type: 'Crédit', label: customerName.get(s.customer_id) || '', amount: round(s.amount + partsLater.filter((p) => p.settled_from === s.id).reduce((t, p) => t + p.amount, 0)) })),
       ...payments.map((p) => ({ at: p.created_at, type: 'Règlement', label: customerName.get(p.customer_id) || '', amount: p.amount })),
       ...expenses.map((e) => ({ at: e.created_at, type: 'Dépense', label: e.description, amount: e.amount })),
       ...moves.map((m) => ({ at: m.created_at, type: m.momo ? 'Mobile money' : 'Caisse', label: m.label, amount: m.signed })),
@@ -154,4 +166,4 @@ const lastMeters = (db, shiftId) => {
   return meters.size ? meters : null;
 };
 
-module.exports = { momoTotal, closingCutoff, attendantNamesSql, KIND_LABEL, listCheckpoints, checkpointReports, currentPeriod, lastMeters, shiftMovements, movementsTotal, momoMoved };
+module.exports = { periodReport, momoTotal, closingCutoff, attendantNamesSql, KIND_LABEL, listCheckpoints, checkpointReports, currentPeriod, lastMeters, shiftMovements, movementsTotal, momoMoved };

@@ -165,15 +165,15 @@ function settleInShift(db, shift, customerId, amount, { method, ref, userId }) {
     if (due < 0.01) continue;
     let liters = s.liters;
     if (due >= s.amount - 0.005) {
-      db.prepare("UPDATE sales SET kind = 'paid', points = ?, over_limit = 0, settled_ref = ? WHERE id = ?").run(combos ? s.points_due : 0, ref, s.id);
+      db.prepare("UPDATE sales SET kind = 'paid', points = ?, over_limit = 0, settled_ref = ?, settled_at = datetime('now') WHERE id = ?").run(combos ? s.points_due : 0, ref, s.id);
     } else {
       liters = round(s.liters * (due / s.amount), 3);
       const points = Math.floor(s.points_due * (due / s.amount));
       db.prepare('UPDATE sales SET liters = ?, amount = ?, points_due = ? WHERE id = ?').run(round(s.liters - liters, 3), round(s.amount - due), s.points_due - points, s.id);
       db.prepare(
-        `INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, points, points_due, plate, source, user_id, settled_ref)
-         VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(s.shift_id, s.customer_id, s.nozzle_id, s.product_id, liters, s.unit_price, due, combos ? points : 0, points, s.plate, s.source, userId ?? null, ref);
+        `INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, points, points_due, plate, source, user_id, settled_ref, settled_at, settled_from)
+         VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`,
+      ).run(s.shift_id, s.customer_id, s.nozzle_id, s.product_id, liters, s.unit_price, due, combos ? points : 0, points, s.plate, s.source, userId ?? null, ref, s.id);
     }
     if (method === 'mobile money') {
       db.prepare('INSERT INTO momo_sales (shift_id, product_id, liters, unit_price, amount, user_id) VALUES (?, ?, ?, ?, ?, ?)').run(shift.id, s.product_id, liters, s.unit_price, due, userId ?? null);
