@@ -81,6 +81,8 @@ module.exports = function stockRoutes(db) {
   // The tanker driver's trip, paid with the delivery: an expense « Transport » from the till, the mobile money
   // or the open shift's money (2026-12-06, the user's request: « les 15 $ qu'on paie à chaque fois »).
   const TRIP_SOURCES = ['espèces', 'mobile money', 'poste'];
+  // « Plus tard »: the trip is owed (deliveries.trip_due) until « Payer la course » (2026-12-22, the user's request).
+  const LATER = 'plus tard';
   const tripExpense = (req, { deliveryId, tank, supplier, amount, source }) =>
     Number(
       db
@@ -113,7 +115,8 @@ module.exports = function stockRoutes(db) {
     res.json(
       db
         .prepare(
-          `SELECT d.*, t.name AS tank_name, p.name AS product_name, u.name AS user_name, te.amount AS trip_amount
+          `SELECT d.*, t.name AS tank_name, p.name AS product_name, u.name AS user_name, te.amount AS trip_amount,
+             CASE WHEN d.trip_expense_id IS NULL THEN d.trip_due END AS trip_owed
            FROM deliveries d JOIN tanks t ON t.id = d.tank_id JOIN products p ON p.id = t.product_id
            LEFT JOIN users u ON u.id = d.user_id LEFT JOIN expenses te ON te.id = d.trip_expense_id
            WHERE (? IS NULL OR d.tank_id = ?)
@@ -139,7 +142,7 @@ module.exports = function stockRoutes(db) {
     // The driver's trip, as sent by the form (prefilled with the station's amount; empty or 0: none), and
     // where it is paid from.
     const trip = round(b.tripFee === undefined || b.tripFee === null || b.tripFee === '' ? 0 : num(b.tripFee, 'La course du ravitailleur', { min: 0, max: 10000 }));
-    const tripSource = trip > 0 ? oneOf(b.tripSource || 'poste', 'D’où sort la course', TRIP_SOURCES) : null;
+    const tripSource = trip > 0 ? oneOf(b.tripSource || 'poste', 'D’où sort la course', [...TRIP_SOURCES, LATER]) : null;
     if (tripSource === 'poste') openShift();
     const computed = unitCost ? round(unitCost * received) : null;
     const amount = b.amount === undefined || b.amount === '' || b.amount === null ? computed : round(num(b.amount, 'Le montant de la facture', { min: 0.01, max: 1e9 }));
@@ -161,7 +164,8 @@ module.exports = function stockRoutes(db) {
         const expenseId = shiftExpense(req, { tank, liters: received, supplier: supplierName(supplier), reference, amount });
         db.prepare('UPDATE deliveries SET expense_id = ? WHERE id = ?').run(expenseId, r.lastInsertRowid);
       }
-      if (trip > 0) {
+      if (trip > 0 && tripSource === LATER) db.prepare('UPDATE deliveries SET trip_due = ? WHERE id = ?').run(trip, r.lastInsertRowid);
+      else if (trip > 0) {
         const tripId = tripExpense(req, { deliveryId: Number(r.lastInsertRowid), tank, supplier: supplierName(supplier), amount: trip, source: tripSource });
         db.prepare('UPDATE deliveries SET trip_expense_id = ? WHERE id = ?').run(tripId, r.lastInsertRowid);
       }
@@ -170,6 +174,22 @@ module.exports = function stockRoutes(db) {
       return r.lastInsertRowid;
     });
     res.status(201).json(db.prepare('SELECT * FROM deliveries WHERE id = ?').get(id));
+  });
+
+  // A trip owed, paid now: its expense « Transport » from the till, the mobile money or the open shift's money.
+  router.post('/deliveries/:id/trip', manager, (req, res) => {
+    const d = db.prepare('SELECT d.*, t.name AS tank_name FROM deliveries d JOIN tanks t ON t.id = d.tank_id WHERE d.id = ?').get(req.params.id);
+    if (!d) fail(404, 'Livraison introuvable.');
+    if (!(d.trip_due > 0) || d.trip_expense_id) fail(409, 'Pas de course à payer sur cette livraison.', 'no_trip');
+    const source = oneOf(req.body?.source || 'poste', 'D’où sort la course', TRIP_SOURCES);
+    if (source === 'poste') requireOpen('le paiement de la course');
+    const tripId = transaction(db, () => {
+      const id = tripExpense(req, { deliveryId: d.id, tank: { name: d.tank_name }, supplier: d.supplier, amount: d.trip_due, source });
+      db.prepare('UPDATE deliveries SET trip_expense_id = ? WHERE id = ?').run(id, d.id);
+      audit(db, req, { category: 'caisse', action: 'trip_paid', entity: 'deliveries', id: d.id, summary: `Course du ravitailleur payée (livraison n°${d.id}) : ${d.trip_due.toFixed(2)} $` });
+      return id;
+    });
+    res.json({ ok: true, expenseId: tripId });
   });
 
   // Litres added to (or taken from) a tank by a correction of a delivery made at `since`. A dip after it

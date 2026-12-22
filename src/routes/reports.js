@@ -263,6 +263,8 @@ module.exports = function reportRoutes(db) {
     };
     const debts = {
       suppliers: supplierDebt,
+      // The tanker driver's trips paid later, still owed.
+      trips: round(db.prepare('SELECT COALESCE(SUM(trip_due), 0) AS v FROM deliveries WHERE trip_due > 0 AND trip_expense_id IS NULL').get().v),
       salaries: payroll(db, currentMonth(db)).totals.net,
       advances: round(customers.reduce((t, c) => t + Math.max(0, -c.balance), 0)),
       combos: settings.combosEnabled ? round(combos.total * settings.comboValue) : 0,

@@ -703,11 +703,13 @@ const MIGRATIONS = [
   ['staff_deductions', 'auto', 'INTEGER NOT NULL DEFAULT 0'],
   // Version 44: the tanker driver's trip paid with a delivery (an expense « Transport »).
   ['deliveries', 'trip_expense_id', 'INTEGER REFERENCES expenses(id)'],
+  // Version 45: a trip to pay later, owed to the driver until paid (trip_expense_id set).
+  ['deliveries', 'trip_due', 'REAL'],
   ['deduction_skips', 'month', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 44;
+const SCHEMA_VERSION = 45;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {
