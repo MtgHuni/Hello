@@ -100,7 +100,7 @@ export async function renderTanks(page, ctx) {
               },
               { label: 'Montant', align: 'right', render: (d) => (d.amount ? fmt.money(d.amount) : d.unit_cost ? fmt.money(d.unit_cost * d.liters_received) : '—') },
               { label: 'Paiement', render: (d) => (d.payment === 'credit' ? creditBadge(d) : d.payment === 'prepaid' ? 'Déjà payée' : d.payment === 'shift' ? 'Argent du poste' : d.payment === 'cash' ? 'Caisse' : '—') },
-              { label: 'Course', align: 'right', render: (d) => (d.trip_owed ? h('span', { class: 'variance-neg' }, `${fmt.money(d.trip_owed)} à payer`) : d.trip_amount ? fmt.money(d.trip_amount) : '—') },
+              { label: 'Course', align: 'right', render: (d) => (d.trip_owed ? h('span', { class: 'variance-neg' }, `${fmt.money(d.trip_owed)} à crédit`) : d.trip_amount ? fmt.money(d.trip_amount) : '—') },
             ],
             deliveries,
             { empty: 'Aucune livraison enregistrée.', onRowClick: flags.readonly ? undefined : (d) => deliveryEditDialog(d, active, sup.names, reload) },
@@ -158,8 +158,8 @@ const TRIP_SOURCES = [
   ['espèces', 'Caisse'],
   ['mobile money', 'Mobile money'],
 ];
-// The trip paid later: owed until paid.
-const TRIP_CHOICES = [...TRIP_SOURCES, ['plus tard', 'Plus tard']];
+// The trip on credit, like a delivery's payment: owed until paid.
+const TRIP_CHOICES = [...TRIP_SOURCES, ['credit', 'À crédit']];
 
 // A trip owed, paid now.
 async function payTripDialog(d, reload) {
@@ -292,7 +292,7 @@ function tripsCard(owed, reload) {
   return h(
     'section',
     { class: 'card flush section' },
-    cardHeader('Courses du ravitailleur', `${fmt.money(owed.reduce((t, d) => t + d.trip_owed, 0))} à payer`),
+    cardHeader('Courses du ravitailleur', `${fmt.money(owed.reduce((t, d) => t + d.trip_owed, 0))} à crédit`),
     table(
       [
         { label: 'Date', render: (d) => fmt.dateTime(d.created_at) },

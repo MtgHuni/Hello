@@ -3189,7 +3189,7 @@ test('livraison : la course du ravitailleur payée avec, une dépense « Transpo
   assert.match(trip.description, new RegExp(`Course du ravitailleur · livraison n°${d.data.id}`));
   assert.strictEqual((await admin('GET', '/api/deliveries')).data.find((x) => x.id === d.data.id).trip_amount, 15);
   // Paid later: owed, in the station's debts, then paid.
-  const later = await admin('POST', '/api/deliveries', { tankId: tank.id, litersOrdered: 1, litersReceived: 1, payment: 'prepaid', tripFee: 15, tripSource: 'plus tard', force: true });
+  const later = await admin('POST', '/api/deliveries', { tankId: tank.id, litersOrdered: 1, litersReceived: 1, payment: 'prepaid', tripFee: 15, tripSource: 'credit', force: true });
   assert.deepStrictEqual([later.data.trip_due, later.data.trip_expense_id], [15, null]);
   assert.strictEqual((await admin('GET', '/api/deliveries')).data.find((x) => x.id === later.data.id).trip_owed, 15);
   assert.strictEqual((await admin('GET', '/api/dashboard')).data.value.debts.trips, 15);
