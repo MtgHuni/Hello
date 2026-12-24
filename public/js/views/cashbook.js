@@ -236,18 +236,35 @@ async function movementDialog(acc, reload) {
       auto = { amount: sum, note };
     },
   });
+  // An entry is a plain entry unless « Rembourse des dépenses » is switched on (2026-12-24, the user's request).
+  repay.hidden = true;
+  const repaysRow = field({ name: 'repays', label: 'Rembourse des dépenses', type: 'checkbox', value: false, full: true });
+  const switchRepays = repaysRow.querySelector('input');
+  switchRepays.addEventListener('change', () => (repay.hidden = !switchRepays.checked));
   const ok = await formDialog({
     title: `Mouvement · ${label}`,
     grid: false,
     fields: [
-      { name: 'kind', label: 'Mouvement', type: 'segment', full: true, options: KINDS[acc], value: 'autre_entree', onInput: (e) => (repay.hidden = e.target.value !== 'autre_entree') },
+      {
+        name: 'kind',
+        label: 'Mouvement',
+        type: 'segment',
+        full: true,
+        options: KINDS[acc],
+        value: 'autre_entree',
+        onInput: (e) => {
+          repaysRow.hidden = e.target.value !== 'autre_entree';
+          repay.hidden = repaysRow.hidden || !switchRepays.checked;
+        },
+      },
+      { name: 'repaysRow', type: 'node', node: repaysRow },
       { name: 'repay', type: 'node', node: repay },
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
       { name: 'note', label: 'Motif', required: true, placeholder: 'Ex. : apport du propriétaire, monnaie, bordereau n°…' },
       { name: 'toShiftRow', type: 'node', node: toShift },
     ],
     submitLabel: 'Enregistrer',
-    onSubmit: (d, form) => api.post('/cashbook/movements', { kind: d.kind, amount: d.amount, note: d.note, account: acc, toShift: form.elements.toShift.checked, expenseIds: d.kind === 'autre_entree' ? repay.picked() : [] }),
+    onSubmit: (d, form) => api.post('/cashbook/movements', { kind: d.kind, amount: d.amount, note: d.note, account: acc, toShift: form.elements.toShift.checked, expenseIds: d.kind === 'autre_entree' && switchRepays.checked ? repay.picked() : [] }),
   });
   if (ok) {
     toast('Mouvement enregistré.');
