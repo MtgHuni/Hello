@@ -708,11 +708,13 @@ const MIGRATIONS = [
   // Version 46: a credit paid at the pump keeps when it was paid, so a relief's report made before stays as it was.
   ['sales', 'settled_at', 'TEXT'],
   ['sales', 'settled_from', 'INTEGER'],
+  // Version 47: the cash entry that paid an expense back (2026-12-24, the user's request).
+  ['expenses', 'repaid_by', 'INTEGER'],
   ['deduction_skips', 'month', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 46;
+const SCHEMA_VERSION = 47;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {

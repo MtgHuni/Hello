@@ -84,6 +84,8 @@ export async function renderExpenses(page, ctx) {
                 e.beneficiary ? h('div', { class: 'muted small' }, e.beneficiary) : null,
                 // Paid back from an agent's pay: who, how much, which month.
                 (e.kept || []).map((k) => h('div', { class: 'muted small' }, `Retenue sur ${k.agent} · ${fmt.money(k.amount)} · ${monthName(k.pay_month)}`)),
+                // Paid back by a cash entry.
+                e.repaid ? h('div', { class: 'muted small' }, `Remboursée le ${fmt.date(e.repaid.at)} · entrée de ${fmt.money(e.repaid.amount)}`) : null,
               ),
           },
           { label: 'Payée', render: (e) => (e.shift_id ? `Caisse, poste n°${e.shift_id}` : `${METHODS.find(([m]) => m === e.method)?.[1] || e.method}`) },
@@ -124,7 +126,7 @@ const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
 // What is left to keep on an expense once its deductions are counted.
 // The shift's transport (Réglages) is never kept from an agent.
 export const leftOn = (e) =>
-  e.client_ref && e.client_ref === `transport-${e.shift_id}` ? 0 : Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
+  (e.client_ref && e.client_ref === `transport-${e.shift_id}`) || e.repaid ? 0 : Math.round((e.amount - (e.kept || []).reduce((t, k) => t + k.amount, 0)) * 100) / 100;
 
 // An expense paid back from an agent's pay: the agent, the amount (what is left on it at most).
 export async function deductDialog(e, reload) {

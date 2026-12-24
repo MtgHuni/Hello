@@ -3,7 +3,7 @@ const { fail, num, str, oneOf, round, dateParam, transaction, money } = require(
 const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { getSettings, SUPPLIER_PAYMENT } = require('../db');
-const { ACCOUNTS, KINDS, cashbook, balances, supplierBalances, supplierDetail, supplierExpenses, shiftSign, checkSupplierPayment } = require('../cashbook');
+const { ACCOUNTS, KINDS, cashbook, balances, supplierBalances, supplierDetail, supplierExpenses, shiftSign, checkSupplierPayment, repayable } = require('../cashbook');
 const { cashbookPdf } = require('../cashbookReport');
 
 const manager = requireRole('manager');
@@ -46,6 +46,7 @@ module.exports = function cashbookRoutes(db, { mailer } = {}) {
     const amount = round(num(b.amount, 'Le montant', { min: kind === 'opening' ? 0 : 0.01, max: 1e9 }));
     const note = str(b.note, 'La remarque', { required: false, max: 200 });
     const date = kind === 'opening' ? dateParam(b.date, 'La date') : null;
+    const repays = repaidIds(b.expenseIds, kind, null);
     if (date && date > today()) fail(400, 'Le solde de départ ne peut pas être daté dans le futur.');
     // Made in the open shift's till: counted in what the attendants hand over.
     let shiftId = null;
@@ -61,12 +62,13 @@ module.exports = function cashbookRoutes(db, { mailer } = {}) {
            VALUES (?, ?, ?, ?, ?, ?, COALESCE(datetime(? || ' 00:00:00', 'utc'), datetime('now')))`,
         )
         .run(kind, account, amount, note, req.user.id, shiftId, date);
+      setRepaid(Number(r.lastInsertRowid), repays);
       audit(db, req, {
         category: 'caisse',
         action: `cash_${kind}`,
         entity: 'cash_movements',
         id: Number(r.lastInsertRowid),
-        summary: `${KINDS[kind].label} (${ACCOUNTS[account]}) : ${money(amount)}${note ? `, ${note}` : ''}${shiftId ? `, dans la caisse du poste n°${shiftId}` : ''}`,
+        summary: `${KINDS[kind].label} (${ACCOUNTS[account]}) : ${money(amount)}${note ? `, ${note}` : ''}${repays.length ? `, rembourse ${repays.map((e) => `la dépense n°${e.id} « ${e.description} » (${money(e.amount)})`).join(', ')}` : ''}${shiftId ? `, dans la caisse du poste n°${shiftId}` : ''}`,
       });
       return Number(r.lastInsertRowid);
     });
@@ -101,6 +103,46 @@ module.exports = function cashbookRoutes(db, { mailer } = {}) {
     res.json({ shiftId: link ? shift.id : null, balances: balances(db) });
   });
 
+  // The expenses an entry pays back: checked, at most once each.
+  function repaidIds(raw, kind, movementId) {
+    if (raw == null || (Array.isArray(raw) && !raw.length)) return [];
+    if (kind !== 'autre_entree') fail(400, 'Seule une entrée rembourse des dépenses.');
+    if (!Array.isArray(raw)) fail(400, 'Les dépenses remboursées sont invalides.');
+    const allowed = new Map(repayable(db, movementId).map((e) => [e.id, e]));
+    return [...new Set(raw.map(Number))].map((id) => allowed.get(id) || fail(400, `La dépense n°${id} ne peut pas être remboursée (déjà remboursée, retenue sur un agent, d’un agent ou trop ancienne).`, 'not_repayable'));
+  }
+  function setRepaid(movementId, list) {
+    db.prepare('UPDATE expenses SET repaid_by = NULL WHERE repaid_by = ?').run(movementId);
+    for (const e of list) db.prepare('UPDATE expenses SET repaid_by = ? WHERE id = ?').run(movementId, e.id);
+  }
+
+  // The expenses a cash entry may pay back (those it already pays back included).
+  router.get('/cashbook/repayable', manager, (req, res) => {
+    const id = req.query.movement ? Number(req.query.movement) : null;
+    res.json(repayable(db, id));
+  });
+
+  // An entry recorded before: the expenses it pays back, chosen afterwards (or changed).
+  router.put('/cashbook/movements/:id/expenses', manager, requireAdmin, (req, res) => {
+    const m = db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(req.params.id);
+    if (!m) fail(404, 'Mouvement introuvable.');
+    const list = repaidIds(req.body?.expenseIds || [], m.kind, m.id);
+    const before = db.prepare('SELECT id FROM expenses WHERE repaid_by = ? ORDER BY id').all(m.id).map((e) => e.id);
+    transaction(db, () => {
+      setRepaid(m.id, list);
+      audit(db, req, {
+        category: 'caisse',
+        action: 'cash_repaid_expenses',
+        entity: 'cash_movements',
+        id: m.id,
+        summary: `${KINDS[m.kind].label} de ${money(m.amount)}${m.note ? ` (${m.note})` : ''} : ${list.length ? `rembourse ${list.map((e) => `la dépense n°${e.id} « ${e.description} » (${money(e.amount)})`).join(', ')}` : 'ne rembourse plus aucune dépense'}`,
+        before: { expenses: before },
+        after: { expenses: list.map((e) => e.id) },
+      });
+    });
+    res.json({ expenses: list.map((e) => e.id) });
+  });
+
   router.delete('/cashbook/movements/:id', manager, requireAdmin, (req, res) => {
     const m = db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(req.params.id);
     if (!m) fail(404, 'Mouvement introuvable.');
@@ -108,6 +150,7 @@ module.exports = function cashbookRoutes(db, { mailer } = {}) {
     if (shift && shift.status !== 'open') fail(409, `Le poste n°${m.shift_id} est clôturé : ce mouvement fait partie de son rapprochement.`, 'shift_closed');
     transaction(db, () => {
       db.prepare('DELETE FROM cash_movements WHERE id = ?').run(m.id);
+      db.prepare('UPDATE expenses SET repaid_by = NULL WHERE repaid_by = ?').run(m.id);
       audit(db, req, {
         category: 'caisse',
         action: 'cash_movement_removed',
