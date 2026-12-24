@@ -113,13 +113,16 @@ function allEntries(db) {
     push({ at: p.at, day: p.day, account: ACCOUNT_OF_METHOD[p.method], out: p.amount, label: `Paiement au fournisseur ${p.supplier}${p.reference ? ` (${p.reference})` : ''}`, source: 'supplier_payment', id: p.id, link: '#/cuves' });
   }
 
+  const repaidBy = new Map();
+  for (const e of db.prepare('SELECT id, repaid_by FROM expenses WHERE repaid_by IS NOT NULL ORDER BY id').all()) repaidBy.set(e.repaid_by, [...(repaidBy.get(e.repaid_by) || []), e.id]);
   for (const m of db.prepare("SELECT id, created_at AS at, date(created_at, 'localtime') AS day, kind, account, amount, note, shift_id FROM cash_movements").all()) {
     const kind = KINDS[m.kind];
     if (!kind) continue;
-    const label = `${kind.label}${m.note ? ` : ${m.note}` : ''}${m.shift_id ? ` (caisse du poste n°${m.shift_id})` : ''}`;
+    const repays = repaidBy.get(m.id) || [];
+    const label = `${kind.label}${m.note ? ` : ${m.note}` : ''}${repays.length ? ` · rembourse ${repays.map((id) => `n°${id}`).join(', ')}` : ''}${m.shift_id ? ` (caisse du poste n°${m.shift_id})` : ''}`;
     // An entry or exit of the cash can be put in (or taken out of) the money of a shift.
     const shiftable = shiftSign(m.kind, m.account) !== 0;
-    const base = { at: m.at, day: m.day, source: 'movement', id: m.id, kind: m.kind, shift_id: m.shift_id, shiftable };
+    const base = { at: m.at, day: m.day, source: 'movement', id: m.id, kind: m.kind, shift_id: m.shift_id, shiftable, repays };
     if (m.kind === 'retrait_momo') {
       push({ ...base, account: 'momo', out: m.amount, label });
       push({ ...base, account: 'cash', in: m.amount, label });
@@ -314,4 +317,31 @@ function deliveryPaid(db) {
   return paid;
 }
 
-module.exports = { ACCOUNTS, ACCOUNT_OF_METHOD, KINDS, shiftSign, cashbook, balances, supplierBalances, supplierDetail, supplierExpenses, supplierOf, checkSupplierPayment, deliveryPaid, withPaid };
+// Expenses paid back by a cash entry (2026-12-24, the user's request: « on saurait que telle dépense a été
+// remboursée »): the expense stays (its shift's money does not move), the entry brings the money back.
+function repaidInfo(db, ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = db
+    .prepare(`SELECT e.id, m.id AS movement_id, m.created_at AS repaid_at, m.amount AS repaid_amount FROM expenses e JOIN cash_movements m ON m.id = e.repaid_by WHERE e.id IN (${ids.map(() => '?').join(',')})`)
+    .all(...ids);
+  for (const r of rows) out.set(r.id, { movement_id: r.movement_id, at: r.repaid_at, amount: r.repaid_amount });
+  return out;
+}
+
+// What a cash entry can pay back: expenses not given to an agent, not the shift's transport, not kept from
+// an agent, not paid back yet (or by this entry), from the last three months.
+function repayable(db, movementId = null) {
+  return db
+    .prepare(
+      `SELECT e.id, e.expense_date, e.amount, e.category, e.description, e.beneficiary, e.shift_id, e.repaid_by FROM expenses e
+       WHERE e.staff_id IS NULL AND (e.client_ref IS NULL OR e.client_ref != 'transport-' || e.shift_id)
+         AND NOT EXISTS (SELECT 1 FROM staff_deductions d WHERE d.manual = 1 AND d.expense_id = e.id AND d.source_at = e.created_at)
+         AND (e.repaid_by IS NULL OR e.repaid_by = ?)
+         AND (e.expense_date >= date('now', 'localtime', '-3 months') OR e.repaid_by = ?)
+       ORDER BY e.expense_date DESC, e.id DESC LIMIT 200`,
+    )
+    .all(movementId, movementId);
+}
+
+module.exports = { repaidInfo, repayable, ACCOUNTS, ACCOUNT_OF_METHOD, KINDS, shiftSign, cashbook, balances, supplierBalances, supplierDetail, supplierExpenses, supplierOf, checkSupplierPayment, deliveryPaid, withPaid };

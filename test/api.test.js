@@ -3343,3 +3343,30 @@ test('retenues : un crédit annulé après avoir été retenu ne coûte plus rie
   assert.strictEqual((await admin('DELETE', `/api/shifts/${shift.id}/sales/${sale}`)).status, 204);
   assert.strictEqual(await deducted(), 0, 'la retenue part avec le crédit');
 });
+
+test('caisse : une entrée rembourse des dépenses choisies, la dépense reste et se voit remboursée', async () => {
+  const a = (await gerant('POST', '/api/expenses', { category: 'Autre', amount: 250, description: 'Nama Mtg (Roland)', method: 'espèces' })).data;
+  const b = (await gerant('POST', '/api/expenses', { category: 'Autre', amount: 50, description: 'Nama Mtg (Mama Awezaye)', method: 'espèces' })).data;
+  const list = (await gerant('GET', '/api/cashbook/repayable')).data;
+  assert.ok([a.id, b.id].every((id) => list.some((e) => e.id === id)));
+  const cashBefore = (await gerant('GET', '/api/cashbook')).data.balances?.cash?.balance;
+  const entry = await gerant('POST', '/api/cashbook/movements', { kind: 'autre_entree', account: 'cash', amount: 300, note: 'Paiement Nama', expenseIds: [a.id, b.id] });
+  assert.strictEqual(entry.status, 201, JSON.stringify(entry.data));
+  assert.strictEqual(entry.data.balances.cash.balance, round2(cashBefore + 300), 'les 300 $ entrent');
+  const shown = (await gerant('GET', '/api/expenses')).data.expenses.filter((e) => [a.id, b.id].includes(e.id));
+  assert.deepStrictEqual(shown.map((e) => e.repaid?.movement_id), [entry.data.id, entry.data.id], 'les deux dépenses restent, remboursées');
+  // Not twice, not by an exit, not kept from an agent once paid back.
+  assert.strictEqual((await gerant('POST', '/api/cashbook/movements', { kind: 'autre_entree', account: 'cash', amount: 50, note: 'x', expenseIds: [b.id] })).data.code, 'not_repayable');
+  assert.strictEqual((await gerant('POST', '/api/cashbook/movements', { kind: 'autre_sortie', account: 'cash', amount: 50, note: 'x', expenseIds: [a.id] })).status, 400);
+  const agent = db.prepare('SELECT id FROM staff LIMIT 1').get();
+  if (agent) assert.strictEqual((await gerant('POST', `/api/staff/${agent.id}/deductions`, { expenseId: a.id, amount: 10 })).data.code, 'not_deductible');
+  // Changed afterwards: only the first; the entry shows what it pays back.
+  assert.deepStrictEqual((await gerant('PUT', `/api/cashbook/movements/${entry.data.id}/expenses`, { expenseIds: [a.id] })).data.expenses, [a.id]);
+  const book = (await gerant('GET', '/api/cashbook?account=cash')).data;
+  const row = book.movements.find((r) => r.source === 'movement' && r.id === entry.data.id);
+  assert.ok(row.label.includes(`rembourse n°${a.id}`), row.label);
+  assert.ok((await gerant('GET', '/api/audit?category=caisse')).data.some((x) => x.action === 'cash_repaid_expenses'));
+  // The entry removed: the expense is not paid back any more.
+  assert.strictEqual((await gerant('DELETE', `/api/cashbook/movements/${entry.data.id}`)).status, 200);
+  assert.strictEqual(db.prepare('SELECT repaid_by FROM expenses WHERE id = ?').get(a.id).repaid_by, null);
+});

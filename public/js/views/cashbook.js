@@ -197,21 +197,57 @@ async function openingDialog(balances, reload) {
   }
 }
 
+// The expenses an entry pays back (2026-12-24, the user's request): one switch per expense; the amount and the
+// reason follow the expenses ticked while they were not typed.
+function repayPicker(list, { selected = [], onChange } = {}) {
+  const box = h(
+    'fieldset',
+    { class: 'full' },
+    h('legend', {}, 'Dépenses remboursées'),
+    list.length
+      ? list.map((e) =>
+          h(
+            'label',
+            { class: 'switch-row full' },
+            h('span', {}, `n°${e.id} · ${fmt.date(e.expense_date)} · ${e.description}${e.beneficiary ? ` · ${e.beneficiary}` : ''} · ${fmt.money(e.amount)}`),
+            h('input', { type: 'checkbox', class: 'switch', role: 'switch', value: String(e.id), checked: selected.includes(e.id), onChange: () => onChange?.(picked()) }),
+          ),
+        )
+      : h('div', { class: 'empty' }, 'Aucune dépense à rembourser.'),
+  );
+  const picked = () => [...box.querySelectorAll('input:checked')].map((i) => list.find((e) => e.id === Number(i.value)));
+  box.picked = () => picked().map((e) => e.id);
+  return box;
+}
+
 async function movementDialog(acc, reload) {
   const label = ACCOUNTS.find(([v]) => v === acc)[1];
   // Every movement may go in the open shift's money (a mobile money one in its mobile money).
   const toShift = field({ name: 'toShift', label: 'Dans l’argent du poste en cours', type: 'checkbox', value: true, full: true });
+  const list = await api.get('/cashbook/repayable').catch(() => []);
+  let auto = { amount: '', note: '' };
+  const repay = repayPicker(list, {
+    onChange: (picked) => {
+      const form = repay.closest('form');
+      const sum = picked.length ? String(Math.round(picked.reduce((t, e) => t + e.amount, 0) * 100) / 100) : '';
+      const note = picked.length ? `Remboursement : ${picked.map((e) => e.description).join(', ')}` : '';
+      if (form.elements.amount.value === auto.amount) form.elements.amount.value = sum;
+      if (form.elements.note.value === auto.note) form.elements.note.value = note;
+      auto = { amount: sum, note };
+    },
+  });
   const ok = await formDialog({
     title: `Mouvement · ${label}`,
     grid: false,
     fields: [
-      { name: 'kind', label: 'Mouvement', type: 'segment', full: true, options: KINDS[acc], value: 'autre_entree' },
+      { name: 'kind', label: 'Mouvement', type: 'segment', full: true, options: KINDS[acc], value: 'autre_entree', onInput: (e) => (repay.hidden = e.target.value !== 'autre_entree') },
+      { name: 'repay', type: 'node', node: repay },
       { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0.01', required: true },
       { name: 'note', label: 'Motif', required: true, placeholder: 'Ex. : apport du propriétaire, monnaie, bordereau n°…' },
       { name: 'toShiftRow', type: 'node', node: toShift },
     ],
     submitLabel: 'Enregistrer',
-    onSubmit: (d, form) => api.post('/cashbook/movements', { ...d, account: acc, toShift: form.elements.toShift.checked }),
+    onSubmit: (d, form) => api.post('/cashbook/movements', { kind: d.kind, amount: d.amount, note: d.note, account: acc, toShift: form.elements.toShift.checked, expenseIds: d.kind === 'autre_entree' ? repay.picked() : [] }),
   });
   if (ok) {
     toast('Mouvement enregistré.');
@@ -255,10 +291,28 @@ function movementActions(m, reload) {
   actionSheet({
     title: `${m.label} · ${fmt.money(m.in || m.out)}`,
     actions: [
+      ...(m.kind === 'autre_entree' ? [{ label: 'Dépenses remboursées', onClick: () => repaidDialog(m, reload) }] : []),
       m.shift_id ? { label: `Retirer de l’argent du poste n°${m.shift_id}`, onClick: () => toShift(false) } : { label: 'Mettre dans l’argent du poste', onClick: () => toShift(true) },
       { label: 'Retirer ce mouvement', destructive: true, onClick: () => removeMovement(m, reload) },
     ],
   });
+}
+
+// An entry recorded before: the expenses it paid back, chosen afterwards.
+async function repaidDialog(m, reload) {
+  const list = await api.get(`/cashbook/repayable?movement=${m.id}`);
+  const repay = repayPicker(list, { selected: m.repays || [] });
+  const ok = await formDialog({
+    title: `${fmt.money(m.in || m.out)} · ${fmt.date(m.day)}`,
+    grid: false,
+    fields: [{ name: 'repay', type: 'node', node: repay }],
+    submitLabel: 'Enregistrer',
+    onSubmit: () => api.put(`/cashbook/movements/${m.id}/expenses`, { expenseIds: repay.picked() }),
+  });
+  if (ok) {
+    toast(ok.expenses.length ? 'Dépenses remboursées enregistrées.' : 'Plus aucune dépense remboursée.');
+    reload();
+  }
 }
 
 async function removeMovement(m, reload) {

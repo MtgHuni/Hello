@@ -1,7 +1,7 @@
 const express = require('express');
 const { expenseDeductions } = require('../deductions');
 const { EXPENSE_CATEGORIES, SALARY, SUPPLIER_PAYMENT, getSettings } = require('../db');
-const { supplierOf, checkSupplierPayment } = require('../cashbook');
+const { supplierOf, checkSupplierPayment, repaidInfo } = require('../cashbook');
 
 // Money accounted for at the closing, in dollars: cash handed over, change left with the
 // attendants, francs kept by the manager to change, mobile money entered during the shift.
@@ -61,7 +61,8 @@ module.exports = function shiftRoutes(db) {
     shift.expenses = db.prepare('SELECT e.*, us.name AS user_name FROM expenses e LEFT JOIN users us ON us.id = e.user_id WHERE e.shift_id = ? ORDER BY e.id').all(id);
     // Expenses kept from an agent's pay: who pays them back.
     const kept = expenseDeductions(db, shift.expenses.map((e) => e.id));
-    shift.expenses = shift.expenses.map((e) => ({ ...e, kept: kept.get(e.id) || [] }));
+    const repaid = repaidInfo(db, shift.expenses.map((e) => e.id));
+    shift.expenses = shift.expenses.map((e) => ({ ...e, kept: kept.get(e.id) || [], repaid: repaid.get(e.id) || null }));
     shift.momo = db
       .prepare(
         `SELECT ms.*, p.name AS product_name, us.name AS user_name FROM momo_sales ms JOIN products p ON p.id = ms.product_id LEFT JOIN users us ON us.id = ms.user_id

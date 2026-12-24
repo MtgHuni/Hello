@@ -505,6 +505,7 @@ export function shiftSummary(shift, tolerance, onEdit = null) {
                     h('div', {}, `n°${e.id} · ${e.description}${e.beneficiary ? ` · ${e.beneficiary}` : ''}`),
                     // Paid back from an agent's pay.
                     (e.kept || []).map((k) => h('div', { class: 'muted small' }, `Retenue sur ${k.agent} · ${fmt.money(k.amount)}`)),
+                    e.repaid ? h('div', { class: 'muted small' }, `Remboursée le ${fmt.date(e.repaid.at)} · entrée de ${fmt.money(e.repaid.amount)}`) : null,
                   ),
               },
               { label: 'Montant', align: 'right', render: (e) => fmt.money(e.amount) },

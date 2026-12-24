@@ -2,7 +2,7 @@ const express = require('express');
 const { EXPENSE_CATEGORIES, SALARY, SUPPLIER_PAYMENT } = require('../db');
 const { fail, num, str, oneOf, round, dateParam, csvCell, money } = require('../util');
 const { audit } = require('../audit');
-const { supplierOf, checkSupplierPayment } = require('../cashbook');
+const { supplierOf, checkSupplierPayment, repaidInfo } = require('../cashbook');
 const { requireRole } = require('../auth');
 const { expenseDeductions } = require('../deductions');
 
@@ -63,8 +63,10 @@ module.exports = function expenseRoutes(db) {
     for (const e of rows) byCategory[e.category] = round((byCategory[e.category] || 0) + e.amount);
     // The deductions made on each expense: who pays it back, how much, on which month.
     const kept = expenseDeductions(db, rows.map((e) => e.id));
+    // Paid back by a cash entry: when, by which entry.
+    const repaid = repaidInfo(db, rows.map((e) => e.id));
     res.json({
-      expenses: rows.map((e) => ({ ...e, kept: kept.get(e.id) || [] })),
+      expenses: rows.map((e) => ({ ...e, kept: kept.get(e.id) || [], repaid: repaid.get(e.id) || null })),
       total: round(rows.reduce((t, e) => t + e.amount, 0)),
       byCategory: Object.entries(byCategory)
         .map(([category, amount]) => ({ category, amount }))
