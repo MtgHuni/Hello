@@ -16,4 +16,14 @@ function addShiftTransport(db, shiftId) {
   ).run(amount, shiftId, transportRef(shiftId));
 }
 
-module.exports = { addShiftTransport, isShiftTransport };
+// The setting changed: the open shift's transport follows it (2026-12-24: it stayed at 5 $ when the
+// setting went to 3,75 $ during the shift), and goes when it is set to 0.
+function setShiftTransport(db, shiftId) {
+  if (!shiftId) return;
+  const amount = getSettings(db).shiftTransport;
+  if (!(amount > 0)) return void db.prepare('DELETE FROM expenses WHERE shift_id = ? AND client_ref = ?').run(shiftId, transportRef(shiftId));
+  db.prepare('UPDATE expenses SET amount = ? WHERE shift_id = ? AND client_ref = ?').run(amount, shiftId, transportRef(shiftId));
+  addShiftTransport(db, shiftId);
+}
+
+module.exports = { addShiftTransport, setShiftTransport, isShiftTransport };

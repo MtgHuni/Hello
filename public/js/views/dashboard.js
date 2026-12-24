@@ -149,6 +149,7 @@ function valueColumn(v, combos) {
     own('Espèces (caisse)', a.cash),
     own('Mobile money', a.momo),
     own('Argent du poste en cours', a.shift),
+    Math.abs(a.francs || 0) >= 0.005 ? own('Francs à changer', a.francs) : null,
     Math.abs(a.uncounted) >= 0.005 ? own('Argent à compter', a.uncounted) : null,
     v.tanks.map((t) =>
       line(t.name, t.value == null ? 'prix d’achat manquant' : fmt.money(t.value), { lost: t.value == null, sub: `${fmt.liters(t.liters)}${t.cost == null ? '' : ` × ${fmt.price(t.cost)}`}` }),

@@ -203,6 +203,11 @@ function unsettle(db, deduction) {
 // A credit over a month old, still owed and not kept, is kept by itself on the month still open, unless it
 // was forgiven for that month. A deduction not covered yet shrinks when the customer pays first.
 function autoDeductions(db, staff, month) {
+  // A credit cancelled (or corrected to another time) after it was kept: its deduction, not covered yet, goes.
+  db.prepare(
+    `DELETE FROM staff_deductions WHERE staff_id = ? AND manual = 1 AND reason = 'retenue' AND covered_at IS NULL AND sale_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.id = staff_deductions.sale_id AND s.created_at = staff_deductions.source_at)`,
+  ).run(staff.id);
   // Customer paid before the salary: an uncovered deduction never keeps more than is still owed.
   const open = db
     .prepare(
