@@ -129,6 +129,7 @@ export async function renderShiftDetail(page, ctx) {
 // An operation the attendant entered wrongly: the manager corrects it or cancels it.
 const KIND_TITLE = { sales: 'ce crédit', payments: 'ce règlement', momo: 'ce paiement mobile money', expenses: 'cette dépense' };
 function operationMenu(ctx, shift, kind, item, reload) {
+  if (kind === 'readings') return priceMeterDialog(shift, item, reload);
   if (kind === 'sales' && item.kind !== 'credit') return toast('Un échange de combos ne se modifie pas : annulez-le puis saisissez-le à nouveau.', 'error');
   actionSheet({
     title: `${fmt.time(item.created_at)} · ${fmt.money(item.amount)}`,
@@ -213,6 +214,32 @@ async function editOperation(ctx, shift, kind, item, reload) {
   });
   if (ok) {
     toast('Opération corrigée.');
+    reload();
+  }
+}
+
+// The index read when the price changed (one field per change of the nozzle).
+async function priceMeterDialog(shift, r, reload) {
+  const saved = await formDialog({
+    title: `Changement de prix · ${r.product_name}`,
+    grid: false,
+    fields: r.changes.map((c, i) => ({
+      name: `m${i}`,
+      label: `Index à ${fmt.time(c.created_at)} (${fmt.price(c.old_price)} → ${fmt.price(r.changes[i + 1]?.old_price ?? r.unit_price)})`,
+      type: 'number',
+      step: 'any',
+      value: c.meter,
+      required: true,
+    })),
+    onSubmit: async (d) => {
+      for (const [i, c] of r.changes.entries()) {
+        if (Number(d[`m${i}`]) !== c.meter) await api.put(`/shifts/${shift.id}/price-meters/${c.id}`, { meter: Number(d[`m${i}`]) });
+      }
+      return true;
+    },
+  });
+  if (saved) {
+    toast('Index corrigé.');
     reload();
   }
 }
@@ -391,6 +418,8 @@ export function shiftSummary(shift, tolerance, onEdit = null) {
           { label: 'Montant', align: 'right', render: (r) => (r.amount == null ? '—' : fmt.money(r.amount)) },
         ],
         shift.readings,
+        // A price changed during the shift: its index is corrected by touching the row.
+        onEdit ? { onRowClick: (r) => onEdit('readings', r), canClick: (r) => r.changes?.length > 0 } : {},
       ),
     ),
     h(

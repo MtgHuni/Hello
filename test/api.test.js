@@ -1708,6 +1708,12 @@ test('photo d’un compteur gardée une semaine avec la relève ; transport ajou
   assert.strictEqual((await gerant('PUT', '/api/settings', { shiftTransport: 7 })).data.shiftTransport, 7);
   await gerant('PUT', '/api/settings', { shiftTransport: 7, stationPhone: '+243974105000' });
   assert.deepStrictEqual(transport(shift.id).map((e) => e.amount), [7], 'une seule fois');
+  // Changed during the shift: the open shift's transport follows (it stayed at the old amount before).
+  await gerant('PUT', '/api/settings', { shiftTransport: 4 });
+  assert.deepStrictEqual(transport(shift.id).map((e) => e.amount), [4], 'au nouveau montant');
+  await gerant('PUT', '/api/settings', { shiftTransport: 0 });
+  assert.deepStrictEqual(transport(shift.id), [], 'à 0 : plus de transport');
+  await gerant('PUT', '/api/settings', { shiftTransport: 7 });
   shift = (await gerant('GET', `/api/shifts/${shift.id}`)).data;
   assert.ok(shift.expenses.some((e) => e.category === 'Transport' && e.amount === 7), 'dépense du poste');
   await nextSecond();
@@ -2265,6 +2271,11 @@ test('tableau de bord : valeur de la station (argent, carburant au prix d’acha
   assert.strictEqual(after.assets.receivables, undefined);
   assert.strictEqual(after.receivables, round2(v.receivables + 10));
   assert.strictEqual(after.net, round2(v.net - 10));
+  // The francs the manager kept, back with this shift: on their own line, not in the shift's money; the value is the same.
+  db.prepare('UPDATE shifts SET francs_received = 25 WHERE id = ?').run(shift.id);
+  const withFrancs = await value();
+  assert.deepStrictEqual([withFrancs.assets.francs, withFrancs.assets.shift, withFrancs.net], [25, after.assets.shift, round2(after.net + 25)]);
+  db.prepare('UPDATE shifts SET francs_received = 0 WHERE id = ?').run(shift.id);
   // An expense: the value goes down by it.
   [v, after] = [after, null];
   assert.strictEqual((await gerant('POST', `/api/shifts/${shift.id}/expenses`, { category: 'Fournitures', amount: 3, description: 'Chiffons' })).status, 201);
@@ -2360,6 +2371,18 @@ test('prix changé pendant le poste : les litres d’avant l’index au prix d�
   const surcharge = round2(10 * (old.subscriber - old.price) + 10 * (next.subscriberPrice - next.price));
   assert.strictEqual(closed.data.total_amount, round2(closed.data.readings.reduce((t, r) => t + r.amount, 0) + surcharge));
   assert.ok((await gerant('GET', '/api/audit?category=prix')).data.some((a) => a.summary.includes('pendant le poste')));
+
+  // The index typed at the change was 20 L too high: corrected, the closed shift is valued and reconciled again.
+  const change = (await gerant('GET', `/api/shifts/${shift.id}`)).data.readings.find((r) => r.nozzle_id === diesel.nozzle_id).changes[0];
+  assert.strictEqual((await gerant('PUT', `/api/shifts/${shift.id}/price-meters/${change.id}`, { meter: diesel.start_meter - 1 })).status, 400, 'pas avant le début');
+  assert.strictEqual((await gerant('PUT', `/api/shifts/${shift.id}/price-meters/${change.id}`, { meter: at.get(diesel.nozzle_id) + 51 })).status, 400, 'pas après la fin');
+  assert.strictEqual((await pompiste('PUT', `/api/shifts/${shift.id}/price-meters/${change.id}`, { meter: change.meter - 20 })).status, 403);
+  const fixed = await gerant('PUT', `/api/shifts/${shift.id}/price-meters/${change.id}`, { meter: change.meter - 20 });
+  assert.strictEqual(fixed.status, 200, JSON.stringify(fixed.data));
+  assert.strictEqual(fixed.data.expected_amount, round2(closed.data.expected_amount + 20 * (next.price - old.price)), '20 L de plus au nouveau prix');
+  const again = (await gerant('GET', `/api/shifts/${shift.id}`)).data.readings.find((r) => r.nozzle_id === diesel.nozzle_id);
+  assert.deepStrictEqual([again.changes[0].meter, again.liters], [change.meter - 20, reading.liters], 'les litres ne bougent pas');
+  assert.ok((await gerant('GET', '/api/audit?category=postes')).data.some((a) => a.action === 'price_meter_corrected'));
 });
 
 test('jaugeage mal fait : le dernier d’une cuve s’annule, le stock revient, le journal le garde', async () => {
@@ -3296,4 +3319,27 @@ test('retenues : un mois déjà payé n’en prend plus, « Retenir » va au moi
   assert.strictEqual(rec.months[0].deducted, 12);
   assert.ok(rec.months[0].deductions.every((d) => !d.covered_at));
   assert.strictEqual(rec.months.find((x) => x.month === month).deducted, 0);
+});
+
+test('retenues : un crédit annulé après avoir été retenu ne coûte plus rien à l’agent', async () => {
+  const crypto = require('node:crypto');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const adminId = db.prepare("SELECT id FROM users WHERE role = 'admin'").get().id;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(crypto.createHash('sha256').update(token).digest('hex'), adminId);
+  const admin = async (method, url, body) => {
+    const res = await fetch(baseUrl + url, { method, headers: { Cookie: `sid=${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Africa/Lubumbashi' }).slice(0, 7);
+  const agent = (await admin('POST', '/api/staff', { name: 'Agent Annulé', function: 'Gardien', hiredOn: `${month}-01`, payFrom: month, salary: 50 })).data;
+  const client = Number(db.prepare("INSERT INTO customers (type, name) VALUES ('individual', 'Client crédit annulé')").run().lastInsertRowid);
+  const shift = db.prepare("SELECT id FROM shifts WHERE status = 'open'").get();
+  const nozzle = db.prepare('SELECT n.id, t.product_id FROM nozzles n JOIN tanks t ON t.id = n.tank_id LIMIT 1').get();
+  const sale = Number(db.prepare(`INSERT INTO sales (shift_id, customer_id, nozzle_id, product_id, kind, liters, unit_price, amount, staff_id) VALUES (?, ?, ?, ?, 'credit', 4, 1.5, 6, ?)`).run(shift.id, client, nozzle.id, nozzle.product_id, agent.id).lastInsertRowid);
+  const kept = await admin('POST', `/api/staff/${agent.id}/deductions`, { saleId: sale, amount: 6 });
+  assert.strictEqual(kept.status, 201, JSON.stringify(kept.data));
+  const deducted = async () => (await admin('GET', `/api/staff/${agent.id}`)).data.months.find((m) => m.month === month).deducted;
+  assert.strictEqual(await deducted(), 6);
+  assert.strictEqual((await admin('DELETE', `/api/shifts/${shift.id}/sales/${sale}`)).status, 204);
+  assert.strictEqual(await deducted(), 0, 'la retenue part avec le crédit');
 });

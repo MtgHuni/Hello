@@ -243,10 +243,14 @@ module.exports = function reportRoutes(db) {
   // have already left the cash book.
   function stationValue({ settings, today, tanks, customers, combos, supplierDebt, cash, receivables: owed }) {
     let shift = 0;
+    // The francs the manager kept to change into dollars: on a line of their own (2026-12-24, the user found
+    // « Argent du poste en cours » too high: they are with the manager, not the attendants).
+    let francs = 0;
     for (const s of db.prepare("SELECT * FROM shifts WHERE status = 'open'").all()) {
       const readings = db.prepare('SELECT r.*, p.name AS product_name FROM shift_readings r JOIN products p ON p.id = r.product_id WHERE r.shift_id = ?').all(s.id);
       const r = currentPeriod(db, s, readings, lastMeters(db, s.id) || new Map());
-      shift += r.received + r.sold - r.credits - r.combos + r.payments + (s.francs_received || 0);
+      shift += r.received + r.sold - r.credits - r.combos + r.payments;
+      francs += s.francs_received || 0;
     }
     // A closing without the money yet: the cash book only has its mobile money.
     const uncounted = db.prepare("SELECT COALESCE(SUM(expected_amount - COALESCE(mobile_money, 0)), 0) AS v FROM shifts WHERE status = 'closed' AND counted_at IS NULL").get().v;
@@ -258,6 +262,7 @@ module.exports = function reportRoutes(db) {
       cash: cash.cash.balance,
       momo: cash.momo.balance,
       shift: round(shift),
+      francs: round(francs),
       uncounted: round(uncounted),
       fuel: round(fuel.reduce((t, f) => t + (f.value || 0), 0)),
     };

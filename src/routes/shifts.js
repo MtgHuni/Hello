@@ -81,7 +81,7 @@ module.exports = function shiftRoutes(db) {
     for (const r of shift.readings) {
       r.tested = testedLiters(id, r.nozzle_id);
       r.tests = approvedTests(id, r.nozzle_id);
-      r.changes = (changes.get(r.nozzle_id) || []).map((c) => ({ meter: c.meter, old_price: c.old_price, old_subscriber_price: c.old_subscriber_price, created_at: c.created_at }));
+      r.changes = (changes.get(r.nozzle_id) || []).map((c) => ({ id: c.id, meter: c.meter, old_price: c.old_price, old_subscriber_price: c.old_subscriber_price, created_at: c.created_at }));
     }
     shift.tanks = db
       .prepare(
@@ -715,6 +715,37 @@ module.exports = function shiftRoutes(db) {
       if (shift.status === 'closed') reconcile(shift.id);
     });
     res.status(204).end();
+  });
+
+  // Manager: corrects the index read when a price changed during the shift (2026-12-24: about 90 $ missing
+  // on a day of price change, the index typed then could not be checked nor corrected). The litres up to it
+  // are worth the price before; a closed shift is valued and reconciled again.
+  router.put('/shifts/:id/price-meters/:changeId', requireRole('manager'), (req, res) => {
+    const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(req.params.id);
+    if (!shift) fail(404, 'Poste introuvable.');
+    const change = db.prepare('SELECT * FROM shift_price_meters WHERE id = ? AND shift_id = ?').get(req.params.changeId, shift.id);
+    if (!change) fail(404, 'Changement de prix introuvable.');
+    const reading = db.prepare('SELECT r.*, p.name AS product_name FROM shift_readings r JOIN products p ON p.id = r.product_id WHERE r.shift_id = ? AND r.nozzle_id = ?').get(shift.id, change.nozzle_id);
+    const meter = num(req.body?.meter, 'L’index', { min: 0 });
+    const others = db.prepare('SELECT meter, id FROM shift_price_meters WHERE shift_id = ? AND nozzle_id = ? AND id != ? ORDER BY id').all(shift.id, change.nozzle_id, change.id);
+    const low = Math.max(reading.start_meter, ...others.filter((o) => o.id < change.id).map((o) => o.meter));
+    const high = Math.min(reading.end_meter ?? Infinity, ...others.filter((o) => o.id > change.id).map((o) => o.meter));
+    if (meter < low - 0.0005) fail(400, `L’index ne peut pas être inférieur à ${low}.`);
+    if (meter > high + 0.0005) fail(400, `L’index ne peut pas dépasser ${high}.`);
+    transaction(db, () => {
+      db.prepare('UPDATE shift_price_meters SET meter = ? WHERE id = ?').run(meter, change.id);
+      if (shift.status === 'closed') applyTests(shift.id);
+      audit(db, req, {
+        category: 'postes',
+        action: 'price_meter_corrected',
+        entity: 'shifts',
+        id: shift.id,
+        summary: `Index du changement de prix corrigé, poste n°${shift.id}, ${reading.product_name} : ${change.meter} → ${meter}`,
+        before: { meter: change.meter },
+        after: { meter },
+      });
+    });
+    res.json(db.prepare('SELECT * FROM shifts WHERE id = ?').get(shift.id));
   });
 
   // Manager: corrects an operation entered wrongly (open or closed shift). The closed shift is

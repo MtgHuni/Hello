@@ -6,7 +6,7 @@ const { requireRole, requireAdmin } = require('../auth');
 const { audit } = require('../audit');
 const { applyScheduledPrices } = require('../prices');
 const { withLiveStock } = require('../liveStock');
-const { addShiftTransport } = require('../transport');
+const { setShiftTransport } = require('../transport');
 
 const price3 = (n) => Number(n).toLocaleString('fr-FR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
@@ -73,8 +73,8 @@ module.exports = function configRoutes(db) {
       const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
       for (const [key, value] of Object.entries(values)) stmt.run(key, String(value));
       syncCreditLimits(db);
-      // A transport set now also goes on the shift already open (once).
-      if (changed.includes('shift_transport')) addShiftTransport(db, db.prepare("SELECT id FROM shifts WHERE status = 'open'").get()?.id);
+      // A transport set now also goes on the shift already open (once), at its new amount.
+      if (changed.includes('shift_transport')) setShiftTransport(db, db.prepare("SELECT id FROM shifts WHERE status = 'open'").get()?.id);
       if (changed.length) {
         audit(db, req, {
           category: 'reglages',
