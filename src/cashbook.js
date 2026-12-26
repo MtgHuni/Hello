@@ -108,6 +108,24 @@ function allEntries(db) {
       link: '#/cuves',
     });
   }
+  // Paid partly with the shift's money: the rest left the till (the shift's part is its expense).
+  for (const d of db
+    .prepare(
+      `SELECT d.id, d.created_at AS at, date(d.created_at, 'localtime') AS day, d.till_part, d.supplier, d.reference, t.name AS tank
+       FROM deliveries d JOIN tanks t ON t.id = d.tank_id WHERE d.payment = 'shift' AND d.till_part > 0`,
+    )
+    .all()) {
+    push({
+      at: d.at,
+      day: d.day,
+      account: 'cash',
+      out: d.till_part,
+      label: `Livraison, part de la caisse · ${d.tank}${d.supplier ? `, ${d.supplier}` : ''}${d.reference ? ` (bon ${d.reference})` : ''}`,
+      source: 'delivery',
+      id: d.id,
+      link: '#/cuves',
+    });
+  }
 
   for (const p of db.prepare("SELECT id, created_at AS at, date(created_at, 'localtime') AS day, supplier, amount, method, reference FROM supplier_payments").all()) {
     push({ at: p.at, day: p.day, account: ACCOUNT_OF_METHOD[p.method], out: p.amount, label: `Paiement au fournisseur ${p.supplier}${p.reference ? ` (${p.reference})` : ''}`, source: 'supplier_payment', id: p.id, link: '#/cuves' });

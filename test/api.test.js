@@ -3241,6 +3241,35 @@ test('livraison : la course du ravitailleur payée avec, une dépense « Transpo
   assert.strictEqual((await admin('GET', '/api/deliveries')).data.find((x) => x.id === later.data.id).trip_owed, null);
   assert.strictEqual((await admin('GET', '/api/dashboard')).data.value.debts.trips, 0);
   assert.strictEqual((await admin('POST', `/api/deliveries/${later.data.id}/trip`, { source: 'espèces' })).data.code, 'no_trip');
+  // The trip changed afterwards, like at the entry: from the till to credit, then to 20 $ from the mobile money, then none.
+  const till = async () => (await admin('GET', '/api/cashbook')).data.balances;
+  const t0 = await till();
+  let ed = await admin('PUT', `/api/deliveries/${d.data.id}`, { tripFee: 15, tripSource: 'credit' });
+  assert.strictEqual(round2((await till()).cash.balance - t0.cash.balance), 15, 'la course ne sort plus de la caisse');
+  assert.strictEqual(ed.status, 200, JSON.stringify(ed.data));
+  assert.deepStrictEqual([ed.data.trip_due, ed.data.trip_expense_id], [15, null]);
+  assert.strictEqual(db.prepare('SELECT 1 FROM expenses WHERE id = ?').get(trip.id), undefined, 'l’ancienne course part');
+  ed = await admin('PUT', `/api/deliveries/${d.data.id}`, { tripFee: 20, tripSource: 'mobile money' });
+  const trip2 = db.prepare('SELECT amount, method FROM expenses WHERE id = ?').get(ed.data.trip_expense_id);
+  assert.deepStrictEqual([trip2.amount, trip2.method, ed.data.trip_due], [20, 'mobile money', null]);
+  assert.strictEqual((await admin('GET', '/api/deliveries')).data.find((x) => x.id === d.data.id).trip_source, 'mobile money');
+  const t1 = await till();
+  assert.deepStrictEqual([round2(t1.cash.balance - t0.cash.balance), round2(t0.momo.balance - t1.momo.balance)], [15, 20], 'elle sort du mobile money');
+  // Unchanged when not sent.
+  assert.strictEqual((await admin('PUT', `/api/deliveries/${d.data.id}`, { reference: 'BL-9' })).data.trip_expense_id, ed.data.trip_expense_id);
+  ed = await admin('PUT', `/api/deliveries/${d.data.id}`, { tripFee: 0 });
+  assert.deepStrictEqual([ed.data.trip_due, ed.data.trip_expense_id], [null, null]);
+  assert.strictEqual(round2((await till()).momo.balance - t0.momo.balance), 0);
+  // A delivery paid with the money of a closed shift: its payment changes, the shift is counted again.
+  const closed = db.prepare("SELECT id, expected_amount FROM shifts WHERE status = 'closed' ORDER BY id DESC LIMIT 1").get();
+  const paidShift = await admin('POST', '/api/deliveries', { tankId: tank.id, litersOrdered: 1, litersReceived: 1, unitCost: 4, supplier: 'Petro Kivu', payment: 'shift', force: true });
+  db.prepare('UPDATE expenses SET shift_id = ? WHERE id = ?').run(closed.id, paidShift.data.expense_id);
+  await locals.mailer.services.reconcile(closed.id);
+  const lowered = db.prepare('SELECT expected_amount FROM shifts WHERE id = ?').get(closed.id).expected_amount;
+  assert.strictEqual(round2(closed.expected_amount - lowered), 4);
+  const back = await admin('PUT', `/api/deliveries/${paidShift.data.id}`, { payment: 'cash' });
+  assert.strictEqual(back.status, 200, JSON.stringify(back.data));
+  assert.strictEqual(db.prepare('SELECT expected_amount FROM shifts WHERE id = ?').get(closed.id).expected_amount, closed.expected_amount, 'le poste clôturé retrouve son argent');
   // 0 or nothing: no trip.
   const none = await admin('POST', '/api/deliveries', { tankId: tank.id, litersOrdered: 1, litersReceived: 1, payment: 'prepaid', tripFee: 0, force: true });
   assert.strictEqual(none.data.trip_expense_id, null);
