@@ -635,6 +635,8 @@ export function readForm(form, fields) {
 
 // Form in a sheet (right drawer on wide screens, bottom sheet on phones): title and ✕ on top, the action as a full-width slab at the bottom.
 // onSubmit may throw: the message is shown inline.
+const firstField = (root) => root.querySelector('.sheet-body input:not([readonly]):not([type=radio]):not([type=hidden]),.sheet-body select,.sheet-body textarea');
+
 export function formDialog({ title, intro, fields, submitLabel = 'Enregistrer', onSubmit, extra, grid = true, autofocus = false }) {
   return new Promise((resolve) => {
     let settled = false;
@@ -695,12 +697,13 @@ export function formDialog({ title, intro, fields, submitLabel = 'Enregistrer', 
         }
       });
       enableSwipeToDismiss(form, handle, dismiss);
-      setTimeout(() => {
-        // On phones only when asked (the keyboard opens): the attendant's forms start with typing.
-        if (autofocus || matchMedia('(hover: hover)').matches) form.querySelector('.sheet-body input:not([readonly]):not([type=radio]),.sheet-body select,.sheet-body textarea')?.focus();
-      }, 60);
+      // A computer: the first field, once the sheet is in place.
+      if (!autofocus && matchMedia('(hover: hover)').matches) setTimeout(() => firstField(form)?.focus(), 60);
       return form;
     });
+    // On phones only when asked (the attendant's forms start with typing): at once, still inside the tap,
+    // or iOS gives the focus without opening the keyboard (2026-12-26, the user's report).
+    if (autofocus) firstField(dialog)?.focus({ preventScroll: true });
     dialog.addEventListener('cancel', (e) => {
       if (saving) e.preventDefault();
     });
