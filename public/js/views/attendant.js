@@ -565,6 +565,9 @@ export async function creditBlocked(customerId, fallback) {
   ], options);
 }
 
+// The fuel chosen first: essence, the station sells more of it (2026-12-26, the user's request).
+const essenceFirst = (list, idOf, nameOf) => String(idOf(list.find((p) => /essence/i.test(nameOf(p))) ?? list[0] ?? {}) ?? '');
+
 export async function addCredit(ctx, shift, reload) {
   const customers = await customersList();
   const clientRef = newRef();
@@ -648,7 +651,7 @@ export async function addCredit(ctx, shift, reload) {
       },
     },
     { name: 'customerChips', type: 'node', node: search.chips },
-    { name: 'productId', label: 'Produit', type: 'segment', options: products.map((r) => [r.product_id, r.product_name, productColor(r.product_id)]), onInput: update },
+    { name: 'productId', label: 'Produit', type: 'segment', options: products.map((r) => [r.product_id, r.product_name, productColor(r.product_id)]), value: essenceFirst(products, (r) => r.product_id, (r) => r.product_name), onInput: update },
     { name: 'unit', label: 'Unité', type: 'segment', options: [['amount', '$'], ['liters', 'L']], onInput: update },
     { name: 'qty', label: 'Quantité', type: 'number', step: '0.01', min: '0.01', required: true, onInput: update, inputmode: 'decimal' },
     { name: 'plate', label: 'Plaque', placeholder: 'Facultatif' },
@@ -825,7 +828,7 @@ export async function addMomo(shift, reload) {
     grid: false,
     fields: [
       { name: 'liters', label: 'Litres', type: 'number', step: '0.01', min: '0.01', required: true, onInput: update },
-      { name: 'productId', label: 'Carburant', type: 'segment', options: products.map((p) => [String(p.id), p.name]), value: String(products[0]?.id), onInput: update },
+      { name: 'productId', label: 'Carburant', type: 'segment', options: products.map((p) => [String(p.id), p.name]), value: essenceFirst(products, (p) => p.id, (p) => p.name), onInput: update },
     ],
     extra: () => h('div', { class: 'summary-line total' }, h('span', {}, 'Montant reçu'), amount),
     onSubmit: (d) => api.post(`/shifts/${shift.id}/momo`, { productId: Number(d.productId), liters: Number(d.liters), clientRef }, { queue: `Mobile money · ${fmt.liters(Number(d.liters))}` }),
