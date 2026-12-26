@@ -164,7 +164,7 @@ export async function renderAccount(page, ctx) {
       submitLabel: 'Envoyer au pompiste',
         grid: false,
       fields: [
-        { name: 'productId', label: 'Carburant', type: 'segment', options: products.map((p) => [p.id, `${p.name} · ${fmt.price(priceOf(p))}`]), onInput: update },
+        { name: 'productId', label: 'Carburant', type: 'segment', options: products.map((p) => [p.id, `${p.name} · ${fmt.price(priceOf(p))}`]), value: String((products.find((p) => /essence/i.test(p.name)) || products[0])?.id ?? ''), onInput: update },
         { name: 'unit', label: 'Je veux', type: 'segment', options: [['amount', 'Un montant ($)'], ['liters', 'Des litres']], onInput: update },
         { name: 'qty', label: 'Quantité', type: 'number', step: '0.01', min: '0.5', required: true, onInput: update, inputmode: 'decimal' },
         ...(canCredit && canCombo
