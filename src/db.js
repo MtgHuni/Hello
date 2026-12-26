@@ -710,11 +710,13 @@ const MIGRATIONS = [
   ['sales', 'settled_from', 'INTEGER'],
   // Version 47: the cash entry that paid an expense back (2026-12-24, the user's request).
   ['expenses', 'repaid_by', 'INTEGER'],
+  // Version 48: a delivery paid partly with the shift's money, the rest from the till (2026-12-26, the user's request).
+  ['deliveries', 'till_part', 'REAL'],
   ['deduction_skips', 'month', 'TEXT'],
 ];
 
 // Bumped with every schema change; recorded in PRAGMA user_version.
-const SCHEMA_VERSION = 47;
+const SCHEMA_VERSION = 48;
 
 function missingColumns(db) {
   return MIGRATIONS.filter(([table, column]) => {

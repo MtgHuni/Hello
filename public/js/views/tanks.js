@@ -153,6 +153,23 @@ function meterFields(meters) {
   return { host, show, read };
 }
 
+// Paid with the shift's money: a part may come from the till (2026-12-26, the user's request). The line shows
+// both parts; a field shown only for « Argent du poste ».
+function tillSplit(initial, initialTotal = 0, shift = false) {
+  const line = h('p', { class: 'hint-line full', hidden: !(shift && initial) }, shift && initial ? `Argent du poste : ${fmt.money(Math.max(0, initialTotal - initial))} · Caisse : ${fmt.money(initial)}` : '');
+  const node = field({ name: 'tillPart', label: 'Dont caisse ($)', type: 'number', step: '0.01', min: '0', value: initial ?? '', full: true, hidden: true });
+  const show = (form) => {
+    const shift = form.elements.payment.value === 'shift';
+    node.hidden = !shift;
+    const total = Number(form.elements.amount?.value) || (Number(form.elements.litersReceived.value) || 0) * (Number(form.elements.unitCost.value) || 0);
+    const till = Number(form.elements.tillPart.value) || 0;
+    line.hidden = !shift || !till;
+    line.textContent = shift && till ? `Argent du poste : ${fmt.money(Math.max(0, total - till))} · Caisse : ${fmt.money(till)}` : '';
+  };
+  node.querySelector('input').addEventListener('input', (e) => show(e.target.form));
+  return { node, line, show, value: (form) => (form.elements.payment.value === 'shift' ? form.elements.tillPart.value : '') };
+}
+
 const TRIP_SOURCES = [
   ['poste', 'Argent du poste'],
   ['espèces', 'Caisse'],
@@ -181,6 +198,7 @@ async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {
   const index = meterFields(meters);
   index.show(tanks[0].id);
   const total = h('p', { class: 'hint-line full' });
+  const split = tillSplit();
   // Paid on the spot: out of the cash book. On credit: a debt to the supplier (supplier and amount required).
   const update = (e) => {
     const form = e.target.form;
@@ -189,6 +207,7 @@ async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {
     const received = Number(form.elements.litersReceived.value) || 0;
     const cost = Number(form.elements.unitCost.value) || 0;
     total.textContent = received && cost ? `Montant : ${fmt.money(received * cost)}${credit ? ' dû au fournisseur' : form.elements.payment.value === 'prepaid' ? ' déjà payé' : ' payé maintenant'}` : '';
+    split.show(form);
   };
   const ok = await formDialog({
     title: 'Enregistrer une livraison',
@@ -202,6 +221,8 @@ async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {
       { name: 'reference', label: 'N° du bon de livraison' },
       { name: 'unitCost', label: 'Prix d’achat ($/L)', type: 'number', step: '0.001', min: '0', onInput: update },
       { name: 'payment', label: 'Paiement', type: 'segment', full: true, options: PAYMENTS, onInput: update },
+      { name: 'tillRow', type: 'node', node: split.node },
+      { name: 'split', type: 'node', node: split.line },
       { name: 'total', type: 'node', node: total },
       // The tanker driver's trip, paid with every delivery (the station's amount, 0: none).
       { name: 'tripFee', label: 'Course du ravitailleur ($)', type: 'number', step: '0.01', min: '0', value: settings.deliveryTrip ?? 15 },
@@ -211,7 +232,7 @@ async function deliveryDialog(tanks, supplierNames, meters, reload, settings = {
       if (d.payment === 'credit' && !d.unitCost) throw new Error('Indiquez le prix d’achat : c’est ce que la station devra au fournisseur.');
       if (d.payment === 'shift' && !d.supplier) throw new Error('Indiquez le fournisseur payé avec l’argent du poste.');
       if (d.payment === 'shift' && !d.unitCost) throw new Error('Indiquez le prix d’achat : c’est ce qui sort de l’argent du poste.');
-      const body = { ...d, tankId: Number(d.tankId), meters: index.read(form) };
+      const body = { ...d, tankId: Number(d.tankId), meters: index.read(form), tillPart: split.value(form) };
       try {
         return await api.post('/deliveries', body);
       } catch (err) {
@@ -254,6 +275,8 @@ function cancelDip(d, reload) {
 async function deliveryEditDialog(d, tanks, supplierNames, reload) {
   const named = nameChips(supplierNames);
   const options = tankOptions(tanks.some((t) => t.id === d.tank_id) ? tanks : [...tanks, { id: d.tank_id, name: d.tank_name, product_name: d.product_name }]);
+  const split = tillSplit(d.till_part, d.amount, d.payment === 'shift');
+  split.node.hidden = d.payment !== 'shift';
   const ok = await formDialog({
     title: `Livraison du ${fmt.date(d.created_at)}`,
     fields: [
@@ -264,11 +287,15 @@ async function deliveryEditDialog(d, tanks, supplierNames, reload) {
       named.node,
       { name: 'reference', label: 'N° du bon de livraison', value: d.reference || '' },
       { name: 'unitCost', label: 'Prix d’achat ($/L)', type: 'number', step: '0.001', min: '0', value: d.unit_cost ?? '' },
-      { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0', value: d.amount ?? '' },
-      { name: 'payment', label: 'Paiement', type: 'segment', full: true, options: PAYMENTS, value: d.payment || 'cash' },
+      { name: 'amount', label: 'Montant ($)', type: 'number', step: '0.01', min: '0', value: d.amount ?? '', onInput: (e) => split.show(e.target.form) },
+      { name: 'payment', label: 'Paiement', type: 'segment', full: true, options: PAYMENTS, value: d.payment || 'cash', onInput: (e) => split.show(e.target.form) },
+      { name: 'tillRow', type: 'node', node: split.node },
+      { name: 'split', type: 'node', node: split.line },
+      { name: 'tripFee', label: 'Course du ravitailleur ($)', type: 'number', step: '0.01', min: '0', value: d.trip_amount ?? d.trip_owed ?? 0 },
+      { name: 'tripSource', label: 'Course payée avec', type: 'segment', full: true, options: TRIP_CHOICES, value: d.trip_source || 'poste' },
     ],
-    onSubmit: async (v) => {
-      const body = { ...v, tankId: Number(v.tankId) };
+    onSubmit: async (v, form) => {
+      const body = { ...v, tankId: Number(v.tankId), tillPart: split.value(form) };
       try {
         return await api.put(`/deliveries/${d.id}`, body);
       } catch (err) {
